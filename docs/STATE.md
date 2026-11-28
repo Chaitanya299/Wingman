@@ -17,12 +17,13 @@ flowchart TD
 
 ## Done
 - Plan researched, fact-checked and reviewed by Codex (2026-11-28): `docs/prompt-enhancer-plan.md`, mirrored in the Claude Doc "Prompt Enhancer for Claude Code – Plan".
-- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) is 2 commits behind and holds no personal data (checked 2026-11-29).
+- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) is behind `main` (nothing since `e384a3e` is pushed) and holds no personal data (checked 2026-11-29).
 - Phase 0: `~/.claude/settings.json` backed up (`settings.json.bak-2026-11-28-prompt-enhancer`); every ruflo hook timeout converted from milliseconds to seconds (longest now 30 s); the iTerm hook has a 5 s timeout; the 3-line preference is in `~/.claude/CLAUDE.md`.
-- Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer`, `sdk`, `bridge`) from machine turns; `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s. Owner checklist done: `$.ui.ask` works inside `prompt.submit` in an interactive terminal (answer after 14.7 s, Esc rejects); cron firings are `scheduled-trigger` with `isMeta`; `!` and `/cost` never fire it.
+- Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer` in the terminal and Desktop, `bridge` for Remote Control) from everything else; `sdk` is never a person (`-p`, or a Desktop host message); `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s. Owner checklist done: `$.ui.ask` works inside `prompt.submit` in an interactive terminal (answer after 14.7 s, Esc rejects); cron firings are `scheduled-trigger` with `isMeta`; `!` and `/cost` never fire it.
 - Phase 2 enhancer v1 (Stream B): `prompt-enhancer/`, instructions v002, `claude plugin validate` passes. Live `-p` check: notes reach Claude as context, the hook adds 0.85–1.86 s (median 1.16 s) with the other prompt hooks on. Report: `docs/sprint/reports/enhancer.md`.
 - Review fixes and question timeout (merged 2026-11-29, `f075db1`): 13 confirmed review findings fixed (7 in the plugin, 6 in the eval harness and judge); a scripted `claude -p` inside a session (`CLAUDE_CODE_CHILD_SESSION`) is headless; `ASK_TIMEOUT_MS = 120000` caps the wait for all of a prompt's questions, verified live not to trip the 10 s hook limit. 78 tests pass.
-- Desktop app (2026-11-29, Stream A's Desktop probe): at prompt time a Desktop session reports `surfaces: ['desktop']` and typed prompts arrive as `origin.kind: 'sdk'`, so the adapters treat it as interactive (enhance and ask). At `session.start` it reports `isInteractive: false` with no surface yet, so neither is used. Harness notices delivered into a Desktop session are also `sdk` and start with `<system-reminder>`; the gate's tag check skips them.
+- Desktop app (2026-11-29, Stream A's live Desktop check with the owner): typed prompts arrive as `origin.kind: 'composer'` with `surfaces: ['desktop']`, and can start with host `<system-reminder>` blocks such as "Linked sessions now…"; host-injected messages are `sdk`. `$.ui.ask` draws its dialog in the Desktop Code tab. At `session.start` Desktop reports `isInteractive: false` with no surface yet, so neither is used.
+- Desktop origin fix (merged 2026-11-29, `7f0e8af` + `e480cc2`): the gate and the Haiku draft use the typed text with leading host `<system-reminder>` blocks stripped (including ones whose opening tag has attributes); a prompt that is only host blocks is `tag`; `sdk` with a surface is skipped as `origin:sdk`, headless `sdk` is enhanced only when forced for evals; `isAskable` accepts `composer` and `bridge` only. 94 tests pass. Checked against every prompt the probe recorded on this machine (the probe clips text at 400 characters, so full-length notes were checked by constructed cases).
 - Eval comparison (Stream C, assumption mode, 21 cases × 3 runs, ≈ $70): Δ vs no plugin: nudge +0.082, enhance (ours, v002) +0.008, enhance (ALT) −0.013; every 95% CI includes 0. Pre-set rule: SWITCH TO NUDGE. Ours vs ALT +0.021, within noise. Nudge's lead is only in the 11 gap cases, where asking in text scores as a pass and the enhancers cannot ask (`$.ui.ask` rejects in eval), so the enhancers' question dialog was not measured. Details and caveats: `docs/sprint/reports/evals.md`.
 
 ## In progress
@@ -30,11 +31,11 @@ flowchart TD
 
 ## Next up
 - Owner: `/insights` snapshot (the before-baseline).
-- Phase 3 behaviour check: 10 real interactive prompts in a new Desktop session (5 with a gap, 5 clear).
+- Phase 3 behaviour check: 10 real interactive prompts in a new Desktop session (5 with a gap, 5 clear); it also exercises the Desktop origin fix live.
 - Phase 4: two weeks of normal use, then compare `/insights`.
 
 ## Blocked / needs research
-- Does `$.ui.ask` draw its dialog in the Desktop Code tab? The adapters enhance and ask there; unverified (Phase 3 covers it).
+- Nothing blocked. Untested: how VS Code extension prompts arrive; if they are `sdk`, the enhancer would skip them there.
 
 ## Known issues
 - A question dialog that hits the 120 s timeout stays open (`$.ui.ask` can't be cancelled); a late answer is ignored.
