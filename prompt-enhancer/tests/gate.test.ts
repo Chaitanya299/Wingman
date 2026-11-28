@@ -52,6 +52,12 @@ const CASES: [Record<string, unknown>, string | null][] = [
   [{ text: 'dictated by voice plugin', origin: { kind: 'plugin', name: 'voice', asUser: true } }, null],
   [{ text: 'idle notice', isMeta: true }, 'meta'],
   [{ text: 'run it headless', origin: { kind: 'sdk' } }, null],
+  // review fixes: the "*" bypass is only for the owner's own prompts, and "**bold**" is not the bypass
+  [{ text: '* item one\n* item two', origin: { kind: 'peer' } }, 'origin:peer'],
+  [{ text: '**CI failed** on main', origin: { kind: 'plugin', name: 'ci' } }, 'origin:plugin'],
+  [{ text: '*hidden', isMeta: true }, 'meta'],
+  [{ text: '**Bug:** login fails on safari' }, null],
+  [{ text: 'deploy is red, please look', origin: { kind: 'channel' } }, 'origin:channel'],
 ]
 
 for (const [input, want] of CASES) {

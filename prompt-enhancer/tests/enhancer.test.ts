@@ -18,12 +18,18 @@ type Opts = {
   surfaces?: string[]
   messages?: unknown[]
   answer?: string
+  slowAnswer?: true // the person never answers within the test's clock
   store?: Map<string, unknown>
 }
 
 // Stubs for everything the mod calls; `seen` records what reached them.
 function setup(on, o: Opts = {}) {
-  const seen = { model: [] as any[], logs: [] as any[], asks: [] as any[], submitted: undefined as any, store: o.store ?? new Map<string, unknown>() }
+  let askStarted = () => {}
+  const seen = {
+    model: [] as any[], logs: [] as any[], asks: [] as any[], submitted: undefined as any, store: o.store ?? new Map<string, unknown>(),
+    clock: mock.clock(on),
+    askStarted: new Promise<void>((r) => { askStarted = r }),
+  }
   mock.env(on, o.env ?? {})
   on('session.surfaces', () => ({ value: o.surfaces ?? ['terminal'] }))
   on('session.id', () => ({ value: 'sess-1' }))
@@ -48,8 +54,10 @@ function setup(on, o: Opts = {}) {
     return { value: undefined }
   })
   // $.ui.ask reaches the engine as an AskUserQuestion tool call; no `answer` = the user dismissed it
-  on('tool.call', ($, e) => {
+  on('tool.call', async ($, e) => {
     seen.asks.push(e)
+    askStarted()
+    if (o.slowAnswer) await seen.clock.sleep(10_000_000)
     return o.answer === undefined ? { deny: 'dismissed' } : { result: { answers: { [e.questions[0].question]: o.answer } } }
   })
   on('prompt.submit', ($, e) => {
@@ -142,6 +150,21 @@ test('ask answered: Answers line in the notes', async ($, on) => {
   expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
 })
 
+test('ask timeout: nobody answers within 2 minutes, both become [assumed], prompt still gets notes', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'too late', slowAnswer: true })
+  const pending = submit($, 'fix the build')
+  await seen.askStarted
+  await seen.clock.advance(119_999)
+  expect(seen.submitted).toBeUndefined() // still waiting just before the budget ends
+  await seen.clock.advance(1)
+  await pending
+  expect(seen.asks).toHaveLength(1) // the second question is never shown
+  const notes = seen.submitted.context[0]
+  expect(notes).toContain('Assumptions: [assumed] Which build?: The web app; [assumed] Keep the current Node version?: Yes')
+  expect(notes).not.toContain('too late')
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 1, answered: 0 })
+})
+
 test('ask dismissed: first question asked, both become [assumed] lines', async ($, on) => {
   const seen = setup(on, { reply: ASK })
   await submit($, 'fix the build')
@@ -166,6 +189,14 @@ test('desktop app with no surface attached: enhanced (not headless) and asks', a
   expect(seen.model).toHaveLength(1)
   expect(seen.asks).toHaveLength(2)
   expect(seen.submitted.context[0]).toContain('Answers: Which build? → The web app')
+})
+
+test('scripted claude -p inside a desktop session (child session): headless, no model call', async ($, on) => {
+  const seen = setup(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_CHILD_SESSION: '1' } })
+  await submit($, 'reply with only the word OK', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expectUnchanged(seen, 'reply with only the word OK')
+  expect(rows(seen).at(-1).skip_reason).toBe('headless')
 })
 
 test('desktop surface, typed prompt (sdk origin): asks', async ($, on) => {

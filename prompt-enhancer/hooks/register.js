@@ -12,9 +12,11 @@ const MAX_TOKENS = 400
 const MAX_NOTES_CHARS = 1500
 const MAX_INPUT_CHARS = 3000
 const MAX_QUESTIONS = 3
+const ASK_TIMEOUT_MS = 120000 // one budget for all of a prompt's questions
+const TIMED_OUT = Symbol('timed-out')
 const DEFAULT_MODE = 'enhance'
 const MODES = ['enhance', 'nudge', 'off']
-const HISTORY_MESSAGES = 8 // read this many to find the last 2-3 text turns
+const HISTORY_MESSAGES = 100 // tool calls and results are rows too; read past one agentic turn to find the last text turns
 const META_ROWS = 50 // metadata rows kept per session
 // ponytail: the store is one 4 MiB JSON file shared by every session; keep the newest 100 sessions' keys.
 const META_SESSIONS = 100
@@ -63,18 +65,29 @@ export function register(on) {
     const unanswered = []
     let askable = questions.length > 0 && (await isAskable($, e))
     let asked = 0
+    // A background session has nobody to answer, and no API flag says so: cap the wait for all questions.
+    // Measured live 2026-11-28: racing an open $.ui.ask against $.clock.sleep does not count toward
+    // the hook's 10 s limit (20 s unanswered, hook settled normally).
+    // ponytail: $.ui.ask can't be cancelled, so a timed-out dialog stays open and its late answer is ignored.
+    const stop = new AbortController()
+    const deadline = askable ? $.clock.sleep(ASK_TIMEOUT_MS, { signal: stop.signal }).then(() => TIMED_OUT, () => TIMED_OUT) : null
     for (const q of questions) {
       if (askable) {
         asked += 1
         try {
-          answers.push({ q: q.q, a: await $.ui.ask(q.q, { options: q.options, header: 'Enhancer' }) })
-          continue
+          const a = await Promise.race([$.ui.ask(q.q, { options: q.options, header: 'Enhancer' }), deadline])
+          if (a !== TIMED_OUT) {
+            answers.push({ q: q.q, a })
+            continue
+          }
         } catch {
-          askable = false // dismissed or nobody to ask: assume this one and the rest
+          // dismissed, or nobody to ask
         }
+        askable = false // assume this one and the rest
       }
       unanswered.push(q)
     }
+    stop.abort()
 
     const notes = buildNotes(p, answers, unanswered)
     $.ui.log(summaryLine(notes, asked))
@@ -93,9 +106,11 @@ async function forcedMode($) {
 
 // A plain -p / SDK run draws on no surface. The desktop app is an SDK host too and may attach none,
 // so its entrypoint keeps it from being mistaken for headless (skipping the owner's main app is the worse error).
-// ponytail: a -p child started from a desktop session inherits the entrypoint and gets enhanced; its $.ui.ask rejects fast.
+// CLAUDE_CODE_CHILD_SESSION=1 is set only on processes Claude Code itself spawns from tools and hooks (env-vars docs),
+// so a scripted `claude -p` inside a desktop session is headless even though it inherits the desktop entrypoint.
 async function isHeadless($) {
   if ((await $.session.surfaces()).length > 0) return false
+  if (await $.env.get('CLAUDE_CODE_CHILD_SESSION')) return true
   return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) !== 'claude-desktop'
 }
 

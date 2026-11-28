@@ -4,7 +4,8 @@ const NOTES_HEAD = "Reading of the user's message above, drafted by their prompt
 
 // PromptOrigin kinds that are never a person typing this prompt (see the types' PromptOrigin).
 // 'plugin' counts only without asUser. 'unclassified' is left out until the probe says what the desktop app sends.
-const MACHINE_ORIGINS = ['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'coordinator', 'observer', 'observer-activity', 'auto-continuation']
+// 'channel' = a third party's message relayed by an MCP server, never the owner's words.
+const MACHINE_ORIGINS = ['task-notification', 'scheduled-trigger', 'peer', 'peer-send-message', 'projects-relay', 'channel', 'coordinator', 'observer', 'observer-activity', 'auto-continuation']
 
 const ACK_WORDS = new Set('yes yeah yep yup y ok okay k sure go ahead on continue proceed carry thanks thank you thx ty lgtm do it sounds good great perfect nice cool done no nope n please'.split(' '))
 const OPTION_RE = /^(option\s*)?\(?[a-d1-9]\)?[.)]?$/i
@@ -13,20 +14,22 @@ const OPTION_RE = /^(option\s*)?\(?[a-d1-9]\)?[.)]?$/i
 const TAG_RE = /^<\\?~?[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+[\s/>]/
 const COMMAND_RE = /^\/[\w:.-]+(\s|$)/ // "/review x", not "/Users/me/app is broken"
 const IMAGE_RE = /\[Image #\d+\]/
-const ANSWERED_RE = /^(?:[a-z ]+:\s*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
+const ANSWERED_RE = /^[-*•\s]*(?:[a-z ]+:[-*•\s]*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
 const TURNS = 3
+const MAX_QUESTIONS = 3 // shared cap, so the judge (tools/judge) sees exactly what the mod would inject
 
 /** Why the prompt skips the model, or null to enhance it. `e` is the prompt.submit input. */
 export function gate(e) {
   const text = (e.text ?? '').trim()
   if (!text) return 'empty'
-  if (text.startsWith('*')) return 'bypass'
   if (e.command || COMMAND_RE.test(text)) return 'command'
   if (text.startsWith('!')) return 'bash'
   if (TAG_RE.test(text)) return 'tag'
   if (e.isMeta) return 'meta'
   const kind = e.origin?.kind
   if (MACHINE_ORIGINS.includes(kind) || (kind === 'plugin' && !e.origin.asUser)) return 'origin:' + kind
+  // After the machine checks, so only the owner's own prompts get the "*" stripped; "**bold**" is not the bypass.
+  if (/^\*(?!\*)/.test(text)) return 'bypass'
   if (IMAGE_RE.test(text) || e.attachments?.some((a) => a.type === 'image')) return 'image'
   if (OPTION_RE.test(text)) return 'ack'
   const words = text.toLowerCase().replace(/[.,!?;:'"`()]+/g, ' ').trim().split(/\s+/)
@@ -40,7 +43,7 @@ export function parseReply(text) {
   const lines = raw.trim().split('\n').map((l) => l.trim()).filter(Boolean)
   const head = /^ACTION:\s*(pass|enhance|ask)\s*$/i.exec(lines[0] ?? '')
   if (!head) return { skip: 'malformed' }
-  if (ANSWERED_RE.test(raw) || raw.includes('```')) return { skip: 'answered-draft' }
+  if (ANSWERED_RE.test(raw) || lines.some((l) => l.startsWith('```'))) return { skip: 'answered-draft' }
   const out = { action: head[1].toLowerCase(), questions: [] }
   const keys = { goal: 'goal', resolved: 'resolved', 'done when': 'done', assumptions: 'assumptions' }
   let last = null
@@ -48,7 +51,7 @@ export function parseReply(text) {
     const f = /^(Goal|Resolved|Done when|Assumptions|Q):\s*(.*)$/i.exec(line)
     if (f && f[1].toLowerCase() === 'q') {
       const [q, ...options] = f[2].split('||').map((s) => s.trim()).filter(Boolean)
-      if (q && options.length >= 2) out.questions.push({ q, options: options.slice(0, 4) })
+      if (q && options.length >= 2 && out.questions.length < MAX_QUESTIONS) out.questions.push({ q, options: options.slice(0, 4) })
       last = null
     } else if (f) {
       last = keys[f[1].toLowerCase()]
@@ -74,17 +77,22 @@ export function buildNotes(p, answers = [], unanswered = []) {
     ['Assumptions', assumptions],
     ['Answers', answers.map(({ q, a }) => `${q} → ${a}`).join('; ')],
   ]
-  return ['<enhancer_notes>', NOTES_HEAD, ...rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`), '</enhancer_notes>'].join('\n')
+  // A value can't close the block early (a draft quoting "</enhancer_notes>" would leak the rest as user text).
+  const clean = (v) => v.replace(/<\/?enhancer_notes>/gi, '')
+  return ['<enhancer_notes>', NOTES_HEAD, ...rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${clean(v)}`), '</enhancer_notes>'].join('\n')
 }
 
 /** The model's input: the last text turns, then the draft, wrapped; at most `maxChars` before redaction. */
 export function buildModelInput(messages, draft, maxChars) {
   const draftBlock = `<draft_to_restate_not_answer>\n${clip(String(draft ?? '').trim(), Math.floor(maxChars * 0.6))}\n</draft_to_restate_not_answer>`
-  const turns = (Array.isArray(messages) ? messages : [])
+  const texts = (Array.isArray(messages) ? messages : [])
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => [m.role, stripInjected(m.text ?? '')])
-    .filter(([, t]) => t)
-    .slice(-TURNS)
+    .filter(([r, t]) => t && !(r === 'user' && TAG_RE.test(t))) // drop harness rows such as <task-notification>
+  let turns = texts.slice(-TURNS)
+  // Keep the owner's last request even when short assistant preambles ("I'll read the file") fill the last 3 rows.
+  const lastUser = texts.findLast(([r]) => r === 'user')
+  if (lastUser && !turns.includes(lastUser)) turns = [lastUser, ...turns.slice(1)]
   // 42 = the tail's two tags and newlines; 12 = "assistant: " plus a newline per turn
   const each = turns.length ? Math.floor((maxChars - draftBlock.length - 42) / turns.length) - 12 : 0
   const tail = turns.length ? turns.map(([r, t]) => `${r}: ${clip(t, each)}`).join('\n') : 'none'
