@@ -29,7 +29,7 @@ The coordinator later patched `register.js` (adapters, from the probe), `lib.js`
 1. **Adapters**: three, not two. `forcedMode($)`, `isHeadless($)` (the contract's headless skip needs its own check), `isAskable($, e)` (takes `e` for `e.origin.kind`). The coordinator has since filled them from the probe: desktop (`CLAUDE_CODE_ENTRYPOINT=claude-desktop`) is never headless; `composer`/`sdk`/`bridge` are askable outside headless.
 2. **`META_SESSIONS = 100` pruning** (extra constant): `$.store` is one 4 MiB file shared by every session; at ~7.5 KB per session it would fill after ~550 sessions, and a rejected `store.set` before `next` would silently disable the enhancer. The write is also try/caught (debug-logged).
 3. **Extra constants** `MODES`, `HISTORY_MESSAGES = 8`, `META_ROWS = 50`. No contract name changed.
-4. **Prompt caching is marked but won't hit**: the instructions (~1.2k tokens) are under Haiku's minimum cacheable prefix. Harmless.
+4. **Prompt caching probably hits** (corrected after Stream A's probe): a 4,297-char cached system read 1,519 cached tokens on every call after the first. v002 is 3,839 chars, so it likely clears Haiku 5.5's minimum too, but I haven't checked `usage` for v002.
 5. **`asks K` counts attempted asks**: under `-p` the dialog rejects at once, so the line says `asks 1` with the question turned into an `[assumed]` line.
 
 ## Verification
@@ -77,6 +77,10 @@ Each run: `EVAL_PROMPT_ENHANCER_MODE=enhance claude -p --plugin-dir ./prompt-enh
 Verdict: v002 notes are 40–75 words, keep identifiers exact, stay in the prompt's language, and add no requirements across all three re-checks; clear prompts and specs pass. Hook latency over the 9 model runs: median 1.16 s, max 1.86 s, so under the plan's 2.5 s p95 bar on this small sample. Per-run cost of the whole `-p` turn (main turn included): $0.006–0.008.
 
 ## Open items for the coordinator
+
+- Stream A's probe agrees with the merged adapters. The one open point is the owner's checklist item "does a Desktop session report a surface?". Stream A's `isAskable` needs `surfaces().length > 0`; the merged one also treats `CLAUDE_CODE_ENTRYPOINT=claude-desktop` as not headless, so it still enhances (and asks) if Desktop reports none.
+- `$.session.redact` does not mask `AKIA…` AWS keys (Stream A). They reach Haiku the same way they already reach the main turn; no change made.
+- Stream A saw `effort: 'low'` still think: 15 of 20 hard prompts came back `empty-reply`. The hook treats that like any `!r.isAnswered` (prompt unchanged, `model:empty-reply` in the debug log and metadata), and the 4.5 s timeout caps the wait.
 
 - The follow-up-reference case ("same for reports") was checked by tests and a proxy only, not live: a `-p` history would only hold the quote-only harness turns.
 - No live test of `$.ui.ask` with a person answering. That's the owner's Phase 3 check, and per the adapters it now asks in desktop and terminal sessions.
