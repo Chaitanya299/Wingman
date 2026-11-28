@@ -362,11 +362,18 @@ test('fake user (forced enhance + EVAL_SIM_INTENT): each question answered by th
   expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
 })
 
-test('fake user in hybrid: NUDGE plus the fake answers', async ($, on) => {
-  const seen = setup(on, { reply: inOrder(ASK, 'The web app', 'Yes'), surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'hybrid', EVAL_SIM_INTENT: INTENT } })
+test('fake user in hybrid: NUDGE plus the cleaned answers; a leaked answer becomes [assumed]', async ($, on) => {
+  const seen = setup(on, {
+    reply: inOrder(ASK, 'Answer: The web app\n\nMy intent says the web app.', 'Neither option matches my intent exactly.'),
+    surfaces: [],
+    env: { EVAL_PROMPT_ENHANCER_MODE: 'hybrid', EVAL_SIM_INTENT: INTENT },
+  })
   await submit($, 'fix the build', sdk)
   expect(seen.asks).toHaveLength(0)
-  expect(seen.submitted.context).toEqual([NUDGE, `${HEAD}\nAnswers: Which build? → The web app; Keep the current Node version? → Yes\n</enhancer_notes>`])
+  expect(seen.submitted.context).toEqual([
+    NUDGE,
+    `${HEAD}\nAssumptions: [assumed] Keep the current Node version?: Yes\nAnswers: Which build? → The web app\n</enhancer_notes>`,
+  ])
   expect(shown(seen)).toEqual(['nudge · asks 2'])
 })
 

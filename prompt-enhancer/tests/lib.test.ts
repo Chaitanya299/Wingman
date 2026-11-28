@@ -1,9 +1,35 @@
 import { expect, test } from 'claude-code/testing'
 import { buildModelInput, buildNotes, parseReply } from '../hooks/lib.js'
-import { simUserPrompt } from '../hooks/simuser.js'
+import { cleanSimAnswer, simUserPrompt } from '../hooks/simuser.js'
 
 test('simUserPrompt: a plain-text question (no options) has no <options> block', async () => {
   expect(simUserPrompt('csv only', 'Which format?')).toBe('<intent>\ncsv only\n</intent>\n<question>\nWhich format?\n</question>')
+})
+
+// [fake user's raw reply, the question's options, what reaches the notes]; '' = the question becomes [assumed].
+// The first four are verbatim leaks from the eval stream's smoke 2 (2026-11-29).
+const OPTS = ['The web app', 'The API server']
+const SIM_CASES: [string, string[], string][] = [
+  ['Neither option matches my intent exactly. My intent says the glued number 20133 comes from … 4-digit years should be ignored …', [], ''],
+  ["Mismatch: my intent says write to docs/security-and-architecture.md … Answer the question … with the required answer. No, don't implement yet…", [], ''],
+  ["Question: … Answer: No, don't implement yet…", [], "No, don't implement yet…"],
+  ['Something else I will describe', ['Whatever is failing now (tests or build)', 'Something else I will describe'], ''],
+  ['The API server', OPTS, 'The API server'],
+  ['Only the export, keep the import at 10 s', [], 'Only the export, keep the import at 10 s'],
+  ['"The API server"\n\nI chose it because my intent is about the API.', OPTS, 'The API server'],
+  ['- Show all options', ['Show all options', 'Show the first 10'], 'Show all options'],
+  ['Other', [], ''],
+]
+for (const [raw, options, want] of SIM_CASES) {
+  test(`cleanSimAnswer ${JSON.stringify(raw.slice(0, 40))} -> ${JSON.stringify(want)}`, async () => {
+    expect(cleanSimAnswer(raw, options)).toBe(want)
+  })
+}
+
+test('cleanSimAnswer: capped at about 200 characters, cut at a word', async () => {
+  const a = cleanSimAnswer('keep it short '.repeat(30))
+  expect(a.length).toBeLessThanOrEqual(201)
+  expect(a).toEndWith('short…')
 })
 
 // Regression checks for the adversarial review fixes (2026-11-28).

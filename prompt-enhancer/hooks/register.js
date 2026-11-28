@@ -4,7 +4,7 @@
 // next() makes the engine skip this hook, so the prompt goes through unchanged.
 import { ASK_INSTRUCTIONS, INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from './instructions.js'
 import { buildModelInput, buildNotes, gate, parseReply, stripBypass, summaryLine } from './lib.js'
-import { SIM_USER_SYSTEM, simUserPrompt } from './simuser.js'
+import { SIM_USER_SYSTEM, cleanSimAnswer, simUserPrompt } from './simuser.js'
 
 const MODEL = 'haiku'
 const EFFORT = 'low'
@@ -147,7 +147,7 @@ async function simAnswer($, intent, q) {
       maxTokens: SIM_MAX_TOKENS,
       timeoutMs: TIMEOUT_MS,
     })
-    return r.isAnswered ? r.text.replace(/\s+/g, ' ').trim() : ''
+    return r.isAnswered ? cleanSimAnswer(r.text, q.options) : ''
   } catch {
     return ''
   }
