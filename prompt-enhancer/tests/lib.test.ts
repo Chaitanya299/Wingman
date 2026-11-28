@@ -53,3 +53,13 @@ test('buildModelInput: harness rows such as <task-notification> are not sent as 
   expect(input).toContain('user: add csv export')
   expect(input).not.toContain('task-notification')
 })
+
+test('buildModelInput: an earlier request behind an id-attribute host note survives', async () => {
+  const messages = [
+    { role: 'user', text: '<system-reminder id="abc">note</system-reminder>\n\nadd csv export to the users page', toolUses: [] },
+    { role: 'assistant', text: 'Added the export.', toolUses: [] },
+  ]
+  const input = buildModelInput(messages, 'same for reports', 3000)
+  expect(input).toContain('user: add csv export to the users page')
+  expect(input).not.toContain('system-reminder')
+})

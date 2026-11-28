@@ -14,7 +14,7 @@ const MAX_INPUT_CHARS = 3000
 const MAX_QUESTIONS = 3
 const ASK_TIMEOUT_MS = 120000 // one budget for all of a prompt's questions
 const TIMED_OUT = Symbol('timed-out')
-const DEFAULT_MODE = 'enhance'
+const DEFAULT_MODE = 'nudge' // owner's choice 2026-11-29, per the sprint-1 eval rule; PROMPT_ENHANCER_MODE overrides it
 const MODES = ['enhance', 'nudge', 'off']
 const HISTORY_MESSAGES = 100 // tool calls and results are rows too; read past one agentic turn to find the last text turns
 const META_ROWS = 50 // metadata rows kept per session
@@ -25,7 +25,7 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     const t0 = Date.now()
     const forced = await forcedMode($)
-    const mode = forced ?? DEFAULT_MODE
+    const mode = forced ?? (await everydayMode($))
     if (mode === 'off') return next(e)
 
     const skip = gate(e) ?? (await sessionSkip($, e, forced))
@@ -99,6 +99,12 @@ export function register(on) {
 // --- Session-type adapters (Stream A probe, docs/sprint/reports/probe.md).
 
 // $.env.get reads the launching process's env; verified under -p (Stream B live run 2).
+// The owner's everyday mode switch. Unlike EVAL_PROMPT_ENHANCER_MODE it does not override the headless skip.
+async function everydayMode($) {
+  const v = await $.env.get('PROMPT_ENHANCER_MODE')
+  return MODES.includes(v) ? v : DEFAULT_MODE
+}
+
 async function forcedMode($) {
   const v = await $.env.get('EVAL_PROMPT_ENHANCER_MODE')
   return MODES.includes(v) ? v : null

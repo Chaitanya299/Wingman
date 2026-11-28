@@ -125,7 +125,7 @@ export function summaryLine(notes, asks) {
 
 // Earlier turns carry this mod's notes and other hooks' reminders as text blocks; the model needs neither.
 function stripInjected(text) {
-  return text.replace(/<(enhancer_notes|system-reminder)>[\s\S]*?<\/\1>/g, '').trim()
+  return text.replace(/<(enhancer_notes|system-reminder)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '').trim()
 }
 
 // At most n characters: head and tail around a marker.

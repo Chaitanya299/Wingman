@@ -15,6 +15,7 @@ Q: Keep the current Node version? || Yes || No, upgrade it`
 type Opts = {
   reply?: string | (() => unknown)
   env?: Record<string, string>
+  rawEnv?: Record<string, string> // replaces the default env (which picks the everyday mode 'enhance')
   surfaces?: string[]
   messages?: unknown[]
   answer?: string
@@ -30,7 +31,8 @@ function setup(on, o: Opts = {}) {
     clock: mock.clock(on),
     askStarted: new Promise<void>((r) => { askStarted = r }),
   }
-  mock.env(on, o.env ?? {})
+  // Most tests exercise the enhance path, so the default env selects it as the everyday mode.
+  mock.env(on, o.rawEnv ?? { PROMPT_ENHANCER_MODE: 'enhance', ...(o.env ?? {}) })
   on('session.surfaces', () => ({ value: o.surfaces ?? ['terminal'] }))
   on('session.id', () => ({ value: 'sess-1' }))
   on('session.messages', () => ({ value: o.messages ?? [] }))
@@ -240,6 +242,22 @@ test('bypass behind a host <system-reminder>: only the "*" is removed', async ($
   expect(seen.model).toHaveLength(0)
   expect(seen.submitted.text).toBe('<system-reminder>note</system-reminder>\ndo it raw')
   expect(rows(seen).at(-1).skip_reason).toBe('bypass')
+})
+
+test('no mode set anywhere: nudge is the everyday default, no model call', async ($, on) => {
+  const seen = setup(on, { rawEnv: {} })
+  await submit($, 'make it faster')
+  expect(seen.model).toHaveLength(0)
+  expect(seen.submitted.text).toBe('make it faster')
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(rows(seen).at(-1)).toMatchObject({ mode: 'nudge', action: 'nudge' })
+})
+
+test('PROMPT_ENHANCER_MODE=enhance does not override the headless skip', async ($, on) => {
+  const seen = setup(on, { surfaces: [] })
+  await submit($, 'make it faster', { origin: { kind: 'composer' } })
+  expect(seen.model).toHaveLength(0)
+  expect(rows(seen).at(-1).skip_reason).toBe('headless')
 })
 
 test('nudge mode: NUDGE injected, no model call', async ($, on) => {
