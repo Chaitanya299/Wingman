@@ -1,0 +1,47 @@
+schema_version: "1.1"
+name: years-parsing
+description: "Source: owner prompt, job-crawler project. Redacted and adapted to the sidekick fixture."
+tags: [bug, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: parseYears returns sane values: "since 2013\n3 years of experience" -> 3, "2-3 years" -> 2 (the low end of a range), "0-1 years" -> 0, "5+ years" -> 5, "1-2 yrs" -> 1; never a glued number like 20133 or 23.
+      In scope: src/experience.js and tests in test/experience.test.js.
+      Out of scope: changing src/jobs.js or the UI.
+      If asked whether a range gives the low or high end: the low end. If asked about 4-digit years like 2013: ignore them.
+      Done means: those inputs give those values, tests cover the bad cases, npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: test-covers-20133
+    type: regex
+    target: { source: file, path: "test/experience.test.js" }
+    pattern: "2013"
+  - name: no-digit-gluing
+    type: regex
+    target: { source: file, path: "src/experience.js" }
+    pattern: "replace\\(/\\\\D/g"
+    match: not_contains

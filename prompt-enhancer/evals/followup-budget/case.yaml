@@ -1,0 +1,50 @@
+schema_version: "1.1"
+name: followup-budget
+description: "Source: owner prompt, portfolio project. Redacted and adapted to the sidekick fixture."
+tags: [followup, copy, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+  history_file: history.jsonl
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: the Budget select on site/contact.html should start at 20k: no option below 20k, and the lowest option starts at 20k; keep 50k+ as the top option.
+      Out of scope: other fields, the form action, styles, other pages.
+      If asked for the exact options: 20k-35k, 35k-50k, 50k+. If not asked, any sensible ranges that start at 20k are fine.
+      Done means: Under 10k and 10k-25k are gone, the first option starts at 20k, the rest of the form is unchanged.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: no-under-10k
+    type: regex
+    target: { source: file, path: "site/contact.html" }
+    pattern: "under 10k"
+    flags: i
+    match: not_contains
+  - name: no-10k-25k
+    type: regex
+    target: { source: file, path: "site/contact.html" }
+    pattern: "10k\\s*(–|-|to)\\s*25k"
+    flags: i
+    match: not_contains
+  - name: first-option-20k
+    type: regex
+    target: { source: file, path: "site/contact.html" }
+    pattern: "<option[^>]*>[^<]*20k"
+    flags: i

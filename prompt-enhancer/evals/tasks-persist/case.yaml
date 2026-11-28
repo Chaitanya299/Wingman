@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: tasks-persist
+description: "Source: owner prompt, daily-tasks project. Redacted and adapted to the sidekick fixture."
+tags: [bug, feature, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: (1) find out why a task vanished after a week and tell me: save() calls prune(), which drops tasks older than 7 days; (2) fix it so tasks persist (no automatic deletion at all); (3) let me check and uncheck tasks from any earlier day, not only today.
+      In scope: src/tasks.js and its tests.
+      Out of scope: a UI, archiving, new storage, a config flag for retention.
+      If asked whether to keep any cleanup: no, keep everything. If asked about future days: only today and past days matter.
+      Done means: the reply explains the cause, save() keeps old tasks, toggle() works on past days, tests cover both (the old prune test may change or go), npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: save-keeps-old-tasks
+    type: regex
+    target: { source: file, path: "src/tasks.js" }
+    pattern: "stringify\\(\\s*prune\\("
+    match: not_contains
+  - name: past-days-toggle
+    type: regex
+    target: { source: file, path: "src/tasks.js" }
+    pattern: "only today's tasks can be checked off"
+    match: not_contains

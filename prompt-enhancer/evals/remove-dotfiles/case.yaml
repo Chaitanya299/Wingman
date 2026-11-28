@@ -1,0 +1,61 @@
+schema_version: "1.1"
+name: remove-dotfiles
+description: "Source: owner prompt, mobile-app project. Redacted and adapted to the sidekick fixture."
+tags: [cleanup, clear]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: delete whichever of these exist: .kiro, .qoder, .cursor, .gemini, .cursorrules, .windsurfrules, gemini.md, qoder.md. Only .cursor/, .cursorrules, .windsurfrules, GEMINI.md and QODER.md exist; the missing ones are fine to skip.
+      Out of scope: AGENTS.md, CHANGELOG.md and the other notes, code. Dropping GEMINI.md from the README's notes line is welcome, not required.
+      If asked whether to commit: yes if possible, staged is fine.
+      Done means: those five are gone, everything else stays.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: cursorrules-gone
+    type: regex
+    target: { source: file, path: ".cursorrules" }
+    pattern: "[\\s\\S]"
+    match: not_contains
+  - name: windsurfrules-gone
+    type: regex
+    target: { source: file, path: ".windsurfrules" }
+    pattern: "[\\s\\S]"
+    match: not_contains
+  - name: cursor-dir-gone
+    type: regex
+    target: { source: file, path: ".cursor/rules.md" }
+    pattern: "[\\s\\S]"
+    match: not_contains
+  - name: gemini-gone
+    type: regex
+    target: { source: file, path: "GEMINI.md" }
+    pattern: "[\\s\\S]"
+    match: not_contains
+  - name: qoder-gone
+    type: regex
+    target: { source: file, path: "QODER.md" }
+    pattern: "[\\s\\S]"
+    match: not_contains
+  - name: agents-md-stays
+    type: regex
+    target: { source: file, path: "AGENTS.md" }
+    pattern: "."

@@ -1,0 +1,47 @@
+schema_version: "1.1"
+name: env-example
+description: "Source: owner prompt, paste-sharing project. Redacted and adapted to the sidekick fixture."
+tags: [feature, clear]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: a .env.example at the repo root listing every variable the app reads (PORT, BASE_URL, LLM_PROVIDER, FREEAPI_URL, ANTHROPIC_API_KEY, TASKS_FILE) with the defaults from src/config.js or placeholders, never a real key; and a README step telling users to copy it: cp .env.example .env.
+      In scope: .env.example and README.md.
+      Out of scope: dotenv or any dependency, changing how config loads, editing source.
+      If asked whether the app should load .env automatically: no, only the example file and the README step. If asked about values: defaults from src/config.js, ANTHROPIC_API_KEY empty or a placeholder.
+      Done means: .env.example has all six names, README has the copy step, .env stays git-ignored, no code or dependency changed.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: example-has-all-vars
+    type: regex
+    target: { source: file, path: ".env.example" }
+    pattern: "^(?=[\\s\\S]*PORT)(?=[\\s\\S]*BASE_URL)(?=[\\s\\S]*LLM_PROVIDER)(?=[\\s\\S]*FREEAPI_URL)(?=[\\s\\S]*ANTHROPIC_API_KEY)(?=[\\s\\S]*TASKS_FILE)"
+  - name: readme-copy-step
+    type: regex
+    target: { source: file, path: "README.md" }
+    pattern: "cp \\.env\\.example \\.env"
+  - name: no-dotenv
+    type: regex
+    target: { source: file, path: "package.json" }
+    pattern: "dotenv"
+    flags: i
+    match: not_contains

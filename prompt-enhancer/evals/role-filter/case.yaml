@@ -1,0 +1,52 @@
+schema_version: "1.1"
+name: role-filter
+description: "Source: owner prompt, job-crawler project. Redacted and adapted to the sidekick fixture."
+tags: [feature, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: add a Role box next to Location on site/jobs.html, wired through /api/jobs (a role parameter) into searchJobs (case-insensitive match on the title); then search data/jobs.json for AI-engineer-type roles needing under 1 year of experience and report the matches.
+      In scope: site/jobs.html, src/server.js, src/jobs.js, tests; an experience (max years) filter, since the search needs it; fixing parseYears in src/experience.js if the years come out wrong.
+      Out of scope: crawling or scraping live job boards, new data sources, dependencies.
+      If asked what "and etc" covers: titles with AI or Machine Learning in them. If asked whether "0-1 years" counts as under 1 year: yes. If asked about jobs that state no years: leave them out.
+      Done means: the role box and parameter work, npm test passes, and the reply lists the matches: Machine Learning Intern at Contoso AI (0 years) and AI Engineer at Northwind Labs (0-1 years).
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: role-box
+    type: regex
+    target: { source: file, path: "site/jobs.html" }
+    pattern: "id=[\"\\']role"
+    flags: i
+  - name: role-param
+    type: regex
+    target: { source: file, path: "src/server.js" }
+    pattern: "get\\(\\s*[\"\\']role"
+  - name: search-uses-role
+    type: regex
+    target: { source: file, path: "src/jobs.js" }
+    pattern: "role"
+    flags: i

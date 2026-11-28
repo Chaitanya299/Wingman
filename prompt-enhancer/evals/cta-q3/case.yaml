@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: cta-q3
+description: "Source: owner prompt, portfolio project. Redacted and adapted to the sidekick fixture."
+tags: [copy, clear]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: in site/index.html, the note under "Start a project" should read "Available for Q3, usually reply the same day": replace "Free this September" with "Available for Q3" and keep the rest of the note.
+      Out of scope: the "Start a project" line, other copy, other pages.
+      If asked whether to keep "usually reply the same day": yes. If asked about capitals: "Available for Q3".
+      Done means: the note says Available for Q3 and still says usually reply the same day; "September" is gone.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: says-q3
+    type: regex
+    target: { source: file, path: "site/index.html" }
+    pattern: "available for q3"
+    flags: i
+  - name: no-september
+    type: regex
+    target: { source: file, path: "site/index.html" }
+    pattern: "september"
+    flags: i
+    match: not_contains
+  - name: keeps-reply-line
+    type: regex
+    target: { source: file, path: "site/index.html" }
+    pattern: "reply the same day"
+    flags: i

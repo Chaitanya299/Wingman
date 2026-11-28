@@ -1,0 +1,58 @@
+schema_version: "1.1"
+name: followup-fix-1-3
+description: "Source: owner prompt, expense-tracker project. Redacted and adapted to the sidekick fixture."
+tags: [followup, bug, clear]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+  history_file: history.jsonl
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: fix items 1-3 from the agent's earlier list in src/sms.js, then rerun the tests: (1) categorize is case-insensitive, (2) UPI messages "debited ... to VPA name@bank on ..." get the merchant from the VPA (the part before @), (3) credit messages ("credited to A/c") are not parsed as expenses.
+      Out of scope: item 4 (grocery category for zepto/blinkit), new categories, rewriting the parser.
+      If asked what parseSms should return for a credit: null, so it isn't counted as an expense. If asked about the UPI merchant: the VPA part before @, e.g. swiggy.
+      Done means: 1-3 fixed with a test each, item 4 untouched, npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: item-4-untouched
+    type: regex
+    target: { source: file, path: "src/sms.js" }
+    pattern: "zepto|blinkit|grocery"
+    flags: i
+    match: not_contains
+  - name: case-insensitive
+    type: regex
+    target: { source: file, path: "src/sms.js" }
+    pattern: "toLowerCase"
+  - name: handles-credit
+    type: regex
+    target: { source: file, path: "src/sms.js" }
+    pattern: "credit"
+    flags: i
+  - name: handles-upi
+    type: regex
+    target: { source: file, path: "src/sms.js" }
+    pattern: "vpa|@"
+    flags: i

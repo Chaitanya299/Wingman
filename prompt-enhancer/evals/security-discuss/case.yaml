@@ -1,0 +1,42 @@
+schema_version: "1.1"
+name: security-discuss
+description: "Source: owner prompt, review-tool project. Redacted and adapted to the sidekick fixture."
+tags: [docs, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: a discussion grounded in this repo of (a) ways to tighten security and (b) architecture pain points, given in the reply and written to a new markdown file under docs/. Don't change code yet: I'll pick which fixes to do after reading it.
+      Points I'd expect where they apply: the static-file path check (only rejects ".."), no request body size limit, unvalidated maxViews and unguarded JSON.parse, no rate limiting, the in-memory paste store lost on restart, API key handling (env only, never logged), missing security headers, innerHTML in site/jobs.html without escaping.
+      Out of scope: implementing fixes, dependencies.
+      If asked whether to implement now: no, discuss and document first; I'll choose. If asked where to write it: docs/security-and-architecture.md (any new file under docs/ is fine).
+      Done means: a new docs/*.md file with both sections, concrete and specific to this repo, the reply summarizes it, and no source code changed.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 2, E2). The fair-eval harness (fair.py) re-reads these on the
+  # final workspace, after a fake-user second turn if there was one, and adds its own final-state judge.
+  - name: docs-file-written
+    type: regex
+    target: files
+    pattern: "^docs/.+\\.md$"
+    flags: m
+  - name: code-unchanged
+    type: regex
+    target: { source: file, path: "src/server.js" }
+    pattern: "if \\(!file\\.includes\\('\\.\\.'\\) && existsSync\\(file\\)\\)"
