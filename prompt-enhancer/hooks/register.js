@@ -1,0 +1,140 @@
+// prompt-enhancer: before a rough prompt is sent, add short hidden intent notes for Claude
+// (goal, resolved references, done check, [assumed] guesses) and ask up to 3 blocking questions.
+// The user's text is never rewritten (except stripping the "*" bypass); any failure before
+// next() makes the engine skip this hook, so the prompt goes through unchanged.
+import { INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from './instructions.js'
+import { buildModelInput, buildNotes, gate, parseReply, summaryLine } from './lib.js'
+
+const MODEL = 'haiku'
+const EFFORT = 'low'
+const TIMEOUT_MS = 4500
+const MAX_TOKENS = 400
+const MAX_NOTES_CHARS = 1500
+const MAX_INPUT_CHARS = 3000
+const MAX_QUESTIONS = 3
+const DEFAULT_MODE = 'enhance'
+const MODES = ['enhance', 'nudge', 'off']
+const HISTORY_MESSAGES = 8 // read this many to find the last 2-3 text turns
+const META_ROWS = 50 // metadata rows kept per session
+// ponytail: the store is one 4 MiB JSON file shared by every session; keep the newest 100 sessions' keys.
+const META_SESSIONS = 100
+
+export function register(on) {
+  on('prompt.submit', async ($, e, next) => {
+    const t0 = Date.now()
+    const forced = await forcedMode($)
+    const mode = forced ?? DEFAULT_MODE
+    if (mode === 'off') return next(e)
+
+    const skip = gate(e) ?? (!forced && (await isHeadless($)) ? 'headless' : null)
+    if (skip) {
+      $.ui.log(`enhancer: skip (${skip})`, { to: 'debug' })
+      await writeMeta($, metaRow(mode, t0, { skip_reason: skip }))
+      return next(skip === 'bypass' ? { ...e, text: e.text.replace(/^\s*\*\s*/, '') } : e)
+    }
+
+    if (mode === 'nudge') {
+      $.ui.log('enhancer: nudge')
+      await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length }))
+      return next({ ...e, context: [...(e.context ?? []), NUDGE] })
+    }
+
+    const history = await $.session.messages({ last: HISTORY_MESSAGES })
+    const input = await $.session.redact(buildModelInput(history, e.text, MAX_INPUT_CHARS))
+    const r = await $.model.complete({
+      model: MODEL,
+      effort: EFFORT,
+      maxTokens: MAX_TOKENS,
+      timeoutMs: TIMEOUT_MS,
+      system: [{ text: INSTRUCTIONS, cache: true }],
+      prompt: input,
+    })
+    let p = r.isAnswered ? parseReply(r.text) : { skip: `model:${r.reason}` }
+    const questions = p.questions?.slice(0, MAX_QUESTIONS) ?? []
+    // Size check on the largest the notes can get from the reply: every question assumed.
+    if (!p.skip && p.action !== 'pass' && buildNotes(p, [], questions).length > MAX_NOTES_CHARS) p = { skip: 'too-long' }
+    if (p.skip || p.action === 'pass') {
+      $.ui.log(`enhancer: ${p.skip ?? 'pass'}`, { to: 'debug' })
+      await writeMeta($, metaRow(mode, t0, p.skip ? { skip_reason: p.skip } : { action: 'pass' }))
+      return next(e)
+    }
+
+    const answers = []
+    const unanswered = []
+    let askable = questions.length > 0 && (await isAskable($, e))
+    let asked = 0
+    for (const q of questions) {
+      if (askable) {
+        asked += 1
+        try {
+          answers.push({ q: q.q, a: await $.ui.ask(q.q, { options: q.options, header: 'Enhancer' }) })
+          continue
+        } catch {
+          askable = false // dismissed or nobody to ask: assume this one and the rest
+        }
+      }
+      unanswered.push(q)
+    }
+
+    const notes = buildNotes(p, answers, unanswered)
+    $.ui.log(summaryLine(notes, asked))
+    await writeMeta($, metaRow(mode, t0, { action: p.action, notes_chars: notes.length, asked, answered: answers.length }))
+    return next({ ...e, context: [...(e.context ?? []), notes] })
+  })
+}
+
+// --- Session-type adapters (Stream A probe, docs/sprint/reports/probe.md).
+
+// $.env.get reads the launching process's env; verified under -p (Stream B live run 2).
+async function forcedMode($) {
+  const v = await $.env.get('EVAL_PROMPT_ENHANCER_MODE')
+  return MODES.includes(v) ? v : null
+}
+
+// A plain -p / SDK run draws on no surface. The desktop app is an SDK host too and may attach none,
+// so its entrypoint keeps it from being mistaken for headless (skipping the owner's main app is the worse error).
+// ponytail: a -p child started from a desktop session inherits the entrypoint and gets enhanced; its $.ui.ask rejects fast.
+async function isHeadless($) {
+  if ((await $.session.surfaces()).length > 0) return false
+  return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) !== 'claude-desktop'
+}
+
+// Typed by a person: terminal Enter ('composer'), desktop app and -p ('sdk'), Remote Control ('bridge').
+// Where nobody can answer, $.ui.ask rejects (7 ms under -p) and the question becomes an [assumed] line.
+// ponytail: no API flag tells a background desktop session apart; a question there waits until the owner opens it.
+async function isAskable($, e) {
+  if (!['composer', 'sdk', 'bridge'].includes(e.origin?.kind)) return false
+  return !(await isHeadless($))
+}
+
+// --- Metadata: one store key per session, no prompt text.
+
+function metaRow(mode, t0, fields) {
+  return {
+    ts: new Date().toISOString(),
+    mode,
+    latency_ms: Date.now() - t0,
+    notes_chars: 0,
+    asked: 0,
+    answered: 0,
+    instructions_version: INSTRUCTIONS_VERSION,
+    model: MODEL,
+    ...fields,
+  }
+}
+
+// Best effort: a full or broken store must not cost the user their notes.
+async function writeMeta($, row) {
+  try {
+    const key = `enhancer:meta:${await $.session.id()}`
+    const saved = await $.store.get(key)
+    const list = Array.isArray(saved) ? saved : []
+    if (list.length === 0) {
+      const keys = (await $.store.keys()).filter((k) => k.startsWith('enhancer:meta:'))
+      for (const old of keys.slice(0, Math.max(0, keys.length - META_SESSIONS + 1))) await $.store.delete(old)
+    }
+    await $.store.set(key, [...list, row].slice(-META_ROWS))
+  } catch (err) {
+    $.ui.log(`enhancer: metadata not saved (${err})`, { to: 'debug' })
+  }
+}

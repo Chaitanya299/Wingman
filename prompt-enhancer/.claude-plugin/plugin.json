@@ -1,0 +1,5 @@
+{
+  "name": "prompt-enhancer",
+  "version": "0.1.0",
+  "description": "Adds short hidden intent notes (goal, resolved references, done check, assumptions) to rough prompts, and asks up to 3 blocking questions first"
+}

@@ -1,0 +1,286 @@
+import { expect, mock, test } from 'claude-code/testing'
+import { INSTRUCTIONS_VERSION, NUDGE } from '../hooks/instructions.js'
+
+const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+const ENHANCE = `ACTION: enhance
+Goal: Add the same CSV export to the reports page.
+Resolved: "the same" = the Export CSV button on UsersPage.tsx.
+Done when: [assumed] the reports page exports its filtered rows as CSV
+Assumptions: [assumed] filtering stays client-side; [assumed] no XLSX`
+const ASK = `ACTION: ask
+Goal: Fix the failing build.
+Q: Which build? || The web app || The API server
+Q: Keep the current Node version? || Yes || No, upgrade it`
+
+type Opts = {
+  reply?: string | (() => unknown)
+  env?: Record<string, string>
+  surfaces?: string[]
+  messages?: unknown[]
+  answer?: string
+  store?: Map<string, unknown>
+}
+
+// Stubs for everything the mod calls; `seen` records what reached them.
+function setup(on, o: Opts = {}) {
+  const seen = { model: [] as any[], logs: [] as any[], asks: [] as any[], submitted: undefined as any, store: o.store ?? new Map<string, unknown>() }
+  mock.env(on, o.env ?? {})
+  on('session.surfaces', () => ({ value: o.surfaces ?? ['terminal'] }))
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('session.messages', () => ({ value: o.messages ?? [] }))
+  on('session.redact', ($, e) => ({ value: e.text.replace(/sk-ant-[\w-]+/g, '[REDACTED]') }))
+  on('model.complete', ($, e) => {
+    seen.model.push(e)
+    return typeof o.reply === 'function' ? o.reply() : { value: { isAnswered: true, text: o.reply ?? ENHANCE, usage } }
+  })
+  on('store.get', ($, e) => ({ value: seen.store.get(e.key) }))
+  on('store.set', ($, e) => {
+    seen.store.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...seen.store.keys()] }))
+  on('store.delete', ($, e) => {
+    seen.store.delete(e.key)
+    return { value: undefined }
+  })
+  on('ui.log', ($, e) => {
+    seen.logs.push(e)
+    return { value: undefined }
+  })
+  // $.ui.ask reaches the engine as an AskUserQuestion tool call; no `answer` = the user dismissed it
+  on('tool.call', ($, e) => {
+    seen.asks.push(e)
+    return o.answer === undefined ? { deny: 'dismissed' } : { result: { answers: { [e.questions[0].question]: o.answer } } }
+  })
+  on('prompt.submit', ($, e) => {
+    seen.submitted = e
+    return { text: e.text, context: e.context }
+  })
+  return seen
+}
+
+function submit($, text: string, extra: Record<string, unknown> = {}) {
+  return $.prompt.submit({ text, wait: false, origin: { kind: 'composer' }, ...extra })
+}
+
+const shown = (seen) => seen.logs.filter((l) => l.to !== 'debug').map((l) => l.text)
+const rows = (seen) => seen.store.get('enhancer:meta:sess-1') as any[]
+
+function expectUnchanged(seen, text: string) {
+  expect(seen.submitted.text).toBe(text)
+  expect(seen.submitted.context).toBeUndefined()
+  expect(shown(seen)).toEqual([])
+}
+
+test('enhance: notes block added after earlier context, text unchanged, one log line', async ($, on) => {
+  const seen = setup(on)
+  await submit($, 'same for reports', { context: ['from another hook'] })
+  expect(seen.submitted.text).toBe('same for reports')
+  expect(seen.submitted.context).toHaveLength(2)
+  expect(seen.submitted.context[0]).toBe('from another hook')
+  expect(seen.submitted.context[1]).toBe(`<enhancer_notes>
+Reading of the user's message above, drafted by their prompt-enhancer. It may be wrong; where it differs from the user's words, the user's words win.
+Goal: Add the same CSV export to the reports page.
+Resolved: "the same" = the Export CSV button on UsersPage.tsx.
+Done when: [assumed] the reports page exports its filtered rows as CSV
+Assumptions: [assumed] filtering stays client-side; [assumed] no XLSX
+</enhancer_notes>`)
+  expect(shown(seen)).toEqual(['goal · done-when · 3 assumed · asks 0'])
+})
+
+test('pass: nothing added', async ($, on) => {
+  const seen = setup(on, { reply: 'ACTION: pass' })
+  await submit($, 'rename getUser to fetchUser in src/api/users.ts')
+  expectUnchanged(seen, 'rename getUser to fetchUser in src/api/users.ts')
+  expect(rows(seen).at(-1).action).toBe('pass')
+})
+
+test('isAnswered false: unchanged, reason recorded', async ($, on) => {
+  const seen = setup(on, { reply: () => ({ value: { isAnswered: false, reason: 'aborted', usage } }) })
+  await submit($, 'make it faster')
+  expectUnchanged(seen, 'make it faster')
+  expect(rows(seen).at(-1).skip_reason).toBe('model:aborted')
+})
+
+test('model call denied: hook skipped, prompt unchanged', async ($, on) => {
+  const seen = setup(on, { reply: () => ({ deny: 'model calls are off' }) })
+  await submit($, 'make it faster')
+  expectUnchanged(seen, 'make it faster')
+})
+
+test('notes over 1,500 chars: unchanged', async ($, on) => {
+  const seen = setup(on, { reply: `ACTION: enhance\nGoal: ${'very long goal '.repeat(110)}` })
+  await submit($, 'make it faster')
+  expectUnchanged(seen, 'make it faster')
+  expect(rows(seen).at(-1).skip_reason).toBe('too-long')
+})
+
+test('a reply that answers the draft: unchanged', async ($, on) => {
+  const seen = setup(on, { reply: 'ACTION: enhance\nGoal: Here is the code you asked for:\n```js\nexport const x = 1\n```' })
+  await submit($, 'write the reports export')
+  expectUnchanged(seen, 'write the reports export')
+  expect(rows(seen).at(-1).skip_reason).toBe('answered-draft')
+})
+
+test('a reply with no ACTION line: unchanged', async ($, on) => {
+  const seen = setup(on, { reply: "Here is the code for the reports page. I'd be happy to help!" })
+  await submit($, 'write the reports export')
+  expectUnchanged(seen, 'write the reports export')
+  expect(rows(seen).at(-1).skip_reason).toBe('malformed')
+})
+
+test('ask answered: Answers line in the notes', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'The API server' })
+  await submit($, 'fix the build')
+  expect(seen.asks).toHaveLength(2)
+  expect(seen.asks[0].tool).toBe('AskUserQuestion')
+  expect(seen.asks[0].questions[0].question).toBe('Which build?')
+  const notes = seen.submitted.context[0]
+  expect(notes).toContain('Answers: Which build? → The API server; Keep the current Node version? → The API server')
+  expect(notes).not.toContain('[assumed]')
+  expect(shown(seen)).toEqual(['goal · 0 assumed · asks 2'])
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
+})
+
+test('ask dismissed: first question asked, both become [assumed] lines', async ($, on) => {
+  const seen = setup(on, { reply: ASK })
+  await submit($, 'fix the build')
+  expect(seen.asks).toHaveLength(1)
+  const notes = seen.submitted.context[0]
+  expect(notes).toContain('Assumptions: [assumed] Which build?: The web app; [assumed] Keep the current Node version?: Yes')
+  expect(notes).not.toContain('Answers:')
+  expect(rows(seen).at(-1)).toMatchObject({ asked: 1, answered: 0 })
+})
+
+test('unaskable session (headless -p, forced on): no dialog, [assumed] lines', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'never used', surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance' } })
+  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context[0]).toContain('[assumed] Which build?: The web app')
+  expect(shown(seen)).toEqual(['goal · 2 assumed · asks 0'])
+})
+
+test('desktop app with no surface attached: enhanced (not headless) and asks', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'The web app', surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
+  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(1)
+  expect(seen.asks).toHaveLength(2)
+  expect(seen.submitted.context[0]).toContain('Answers: Which build? → The web app')
+})
+
+test('desktop surface, typed prompt (sdk origin): asks', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'The API server', surfaces: ['desktop'] })
+  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  expect(seen.asks).toHaveLength(2)
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
+})
+
+test('nudge mode: NUDGE injected, no model call', async ($, on) => {
+  const seen = setup(on, { env: { EVAL_PROMPT_ENHANCER_MODE: 'nudge' } })
+  await submit($, 'make it faster')
+  expect(seen.model).toHaveLength(0)
+  expect(seen.submitted.text).toBe('make it faster')
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(rows(seen).at(-1)).toMatchObject({ mode: 'nudge', action: 'nudge' })
+})
+
+test('bypass: "*" stripped, no model call', async ($, on) => {
+  const seen = setup(on)
+  await submit($, '*do it raw')
+  expect(seen.model).toHaveLength(0)
+  expect(seen.submitted.text).toBe('do it raw')
+  expect(seen.submitted.context).toBeUndefined()
+  expect(rows(seen).at(-1).skip_reason).toBe('bypass')
+})
+
+test('ack: no model call, unchanged', async ($, on) => {
+  const seen = setup(on)
+  await submit($, 'lgtm')
+  expect(seen.model).toHaveLength(0)
+  expectUnchanged(seen, 'lgtm')
+})
+
+test('headless without override: skipped, no model call', async ($, on) => {
+  const seen = setup(on, { surfaces: [] })
+  await submit($, 'make it faster', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expectUnchanged(seen, 'make it faster')
+  expect(rows(seen).at(-1).skip_reason).toBe('headless')
+})
+
+test('EVAL_PROMPT_ENHANCER_MODE=enhance overrides the headless skip', async ($, on) => {
+  const seen = setup(on, { surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance' } })
+  await submit($, 'make it faster', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(1)
+  expect(seen.submitted.context[0]).toStartWith('<enhancer_notes>')
+})
+
+test('EVAL_PROMPT_ENHANCER_MODE=off: untouched, nothing stored', async ($, on) => {
+  const seen = setup(on, { env: { EVAL_PROMPT_ENHANCER_MODE: 'off' } })
+  await submit($, '*make it faster')
+  expect(seen.model).toHaveLength(0)
+  expectUnchanged(seen, '*make it faster')
+  expect(seen.store.size).toBe(0)
+})
+
+test('an unknown EVAL_PROMPT_ENHANCER_MODE falls back to the default mode', async ($, on) => {
+  const seen = setup(on, { env: { EVAL_PROMPT_ENHANCER_MODE: 'loud' } })
+  await submit($, 'make it faster')
+  expect(seen.model).toHaveLength(1)
+  expect(rows(seen).at(-1).mode).toBe('enhance')
+})
+
+test('metadata: one key per session, capped at 50 rows, no prompt text', async ($, on) => {
+  const store = new Map<string, unknown>([['enhancer:meta:sess-1', Array.from({ length: 50 }, (_, i) => ({ n: i }))]])
+  const seen = setup(on, { store })
+  await submit($, 'same for reports SECRET-PROMPT-TEXT')
+  const list = rows(seen)
+  expect(list).toHaveLength(50)
+  expect(list[0]).toEqual({ n: 1 })
+  const row = list.at(-1)
+  expect(Object.keys(row).sort()).toEqual(['action', 'answered', 'asked', 'instructions_version', 'latency_ms', 'mode', 'model', 'notes_chars', 'ts'])
+  expect(row).toMatchObject({ mode: 'enhance', action: 'enhance', asked: 0, answered: 0, instructions_version: INSTRUCTIONS_VERSION, model: 'haiku' })
+  expect(row.notes_chars).toBe(seen.submitted.context[0].length)
+  expect(typeof row.latency_ms).toBe('number')
+  expect(JSON.stringify([...seen.store.entries()])).not.toContain('SECRET-PROMPT-TEXT')
+})
+
+test('metadata: a new session prunes the oldest session keys to 100', async ($, on) => {
+  const store = new Map<string, unknown>(Array.from({ length: 100 }, (_, i) => [`enhancer:meta:old-${i}`, [{}]]))
+  store.set('unrelated', 1)
+  const seen = setup(on, { store })
+  await submit($, 'lgtm')
+  const metaKeys = [...seen.store.keys()].filter((k) => k.startsWith('enhancer:meta:'))
+  expect(metaKeys).toHaveLength(100)
+  expect(seen.store.has('enhancer:meta:old-0')).toBe(false)
+  expect(seen.store.has('enhancer:meta:old-99')).toBe(true)
+  expect(seen.store.has('unrelated')).toBe(true)
+  expect(rows(seen)[0].skip_reason).toBe('ack')
+})
+
+test('model input: <= 3,000 chars, last text turns only, draft wrapped, redacted; call options', async ($, on) => {
+  const long = (w: string) => `${w} `.repeat(1500)
+  const messages = [
+    { role: 'user', text: long('oldest'), toolUses: [] },
+    { role: 'assistant', text: long('older'), toolUses: [] },
+    { role: 'user', text: '', toolUses: [], toolResults: [{ tool_use_id: 't1', text: 'TOOL-OUTPUT', isError: false }] },
+    { role: 'user', text: `add csv export\n<enhancer_notes>OLD-NOTES</enhancer_notes>`, toolUses: [] },
+    { role: 'assistant', text: long('added'), toolUses: [{ name: 'Edit' }] },
+  ]
+  const draft = `same for reports, key sk-ant-api03-FAKEKEY123 ${'x'.repeat(4000)}`
+  const seen = setup(on, { messages })
+  await submit($, draft)
+  const e = seen.model[0]
+  expect(e.prompt.length).toBeLessThanOrEqual(3000)
+  expect(e.prompt).toMatch(/<draft_to_restate_not_answer>\nsame for reports, key \[REDACTED\][\s\S]*\n<\/draft_to_restate_not_answer>$/)
+  expect(e.prompt).not.toContain('sk-ant-')
+  expect(e.prompt).not.toContain('oldest')
+  expect(e.prompt).not.toContain('TOOL-OUTPUT')
+  expect(e.prompt).not.toContain('OLD-NOTES')
+  expect(e.prompt).toContain('user: add csv export')
+  expect(e.prompt).toContain('assistant: added')
+  expect(e).toMatchObject({ model: 'haiku', effort: 'low', timeoutMs: 4500, maxTokens: 400 })
+  expect(e.system).toContain('ACTION: pass | enhance | ask')
+  expect(e.systemBlocks[0].cache).toBe(true)
+  expect(seen.submitted.text).toBe(draft)
+})

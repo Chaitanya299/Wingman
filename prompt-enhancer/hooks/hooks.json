@@ -1,0 +1,4 @@
+{
+  "description": "The prompt-enhancer hooks module",
+  "modules": ["./register.js"]
+}
