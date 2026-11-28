@@ -34,7 +34,7 @@ export function register(on) {
     }
 
     if (mode === 'nudge') {
-      $.ui.log('enhancer: nudge')
+      $.ui.log('nudge')
       await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length }))
       return next({ ...e, context: [...(e.context ?? []), NUDGE] })
     }
