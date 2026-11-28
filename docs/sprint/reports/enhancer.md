@@ -84,4 +84,12 @@ Verdict: v002 notes are 40–75 words, keep identifiers exact, stay in the promp
 
 - The follow-up-reference case ("same for reports") was checked by tests and a proxy only, not live: a `-p` history would only hold the quote-only harness turns.
 - No live test of `$.ui.ask` with a person answering. That's the owner's Phase 3 check, and per the adapters it now asks in desktop and terminal sessions.
-- Nothing committed. I wrote only `prompt-enhancer/{.claude-plugin,hooks,tests}` and this report, plus the rules-file deletion the owner asked for.
+
+## Fix after Stream A's live Desktop test (2026-11-29)
+
+Stream A found that typed Desktop prompts are origin `composer` (not `sdk`) and can start with host `<system-reminder>` blocks, while `sdk` there is a host-injected message. Two bugs followed, both fixed:
+
+1. **Typed Desktop prompts behind a host reminder were skipped as `tag`.** New pure `typedText()` in `lib.js` drops only *leading* `<system-reminder>` blocks; `gate()` and the model's draft use it, so mid-text tags and `<task-notification>` behave as before. A message that is only reminders is still `tag` (harness text). `stripBypass()` removes the `*` after those blocks and keeps them in `e.text`.
+2. **`sdk` was treated as a person.** New adapter `sessionSkip($, e, forced)` in `register.js`: `sdk` with a surface (the desktop app) is a host-injected message, skipped as `origin:sdk` even in forced mode; `sdk` headless is a `-p` prompt, enhanced only when `EVAL_PROMPT_ENHANCER_MODE` forces a mode (eval arms), otherwise `headless`, including a `-p` child that inherits the desktop entrypoint. Other origins keep the `isHeadless` check. `isAskable` accepts only `composer` and `bridge`.
+
+Tests: 8 new gate rows and 7 new hook tests (host message skipped with no question, also when forced; typed prompt behind a reminder enhanced, reminder kept, model sees only the typed text; bypass behind a reminder; headless `-p` with the inherited entrypoint; headless via `bridge`). 4 hook tests that used `sdk` for Desktop typing now use `composer`. `claude plugin validate` passes; `claude plugin test`: **91 pass, 0 fail** (3 files). Not live-tested in Desktop yet.

@@ -185,13 +185,13 @@ test('unaskable session (headless -p, forced on): no dialog, [assumed] lines', a
 
 test('desktop app with no surface attached: enhanced (not headless) and asks', async ($, on) => {
   const seen = setup(on, { reply: ASK, answer: 'The web app', surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
-  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  await submit($, 'fix the build')
   expect(seen.model).toHaveLength(1)
   expect(seen.asks).toHaveLength(2)
   expect(seen.submitted.context[0]).toContain('Answers: Which build? → The web app')
 })
 
-test('scripted claude -p inside a desktop session (child session): headless, no model call', async ($, on) => {
+test('scripted claude -p inside a desktop session: headless, no model call', async ($, on) => {
   const seen = setup(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_CHILD_SESSION: '1' } })
   await submit($, 'reply with only the word OK', { origin: { kind: 'sdk' } })
   expect(seen.model).toHaveLength(0)
@@ -199,11 +199,47 @@ test('scripted claude -p inside a desktop session (child session): headless, no 
   expect(rows(seen).at(-1).skip_reason).toBe('headless')
 })
 
-test('desktop surface, typed prompt (sdk origin): asks', async ($, on) => {
+test('desktop surface, typed prompt (composer origin): asks', async ($, on) => {
   const seen = setup(on, { reply: ASK, answer: 'The API server', surfaces: ['desktop'] })
-  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  await submit($, 'fix the build')
   expect(seen.asks).toHaveLength(2)
   expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
+})
+
+test('desktop host-injected message (sdk origin): skipped, no model call, no question', async ($, on) => {
+  const seen = setup(on, { reply: ASK, surfaces: ['desktop'] })
+  const text = '<system-reminder>The session you started finished.</system-reminder>\nIts report follows.'
+  await submit($, text, { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expect(seen.asks).toHaveLength(0)
+  expectUnchanged(seen, text)
+  expect(rows(seen).at(-1).skip_reason).toBe('origin:sdk')
+})
+
+test('forced eval mode with a surface: a host sdk message is still skipped', async ($, on) => {
+  const seen = setup(on, { surfaces: ['desktop'], env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance' } })
+  await submit($, 'Its report follows.', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expect(rows(seen).at(-1).skip_reason).toBe('origin:sdk')
+})
+
+test('desktop typed prompt behind a host <system-reminder>: enhanced, reminder kept, model sees only the typed text', async ($, on) => {
+  const seen = setup(on, { surfaces: ['desktop'] })
+  const text = '<system-reminder>\nLinked sessions now: a, b\n</system-reminder>\n\nsame for reports'
+  await submit($, text)
+  expect(seen.model).toHaveLength(1)
+  expect(seen.model[0].prompt).toContain('<draft_to_restate_not_answer>\nsame for reports\n</draft_to_restate_not_answer>')
+  expect(seen.model[0].prompt).not.toContain('Linked sessions')
+  expect(seen.submitted.text).toBe(text)
+  expect(seen.submitted.context[0]).toStartWith('<enhancer_notes>')
+})
+
+test('bypass behind a host <system-reminder>: only the "*" is removed', async ($, on) => {
+  const seen = setup(on, { surfaces: ['desktop'] })
+  await submit($, '<system-reminder>note</system-reminder>\n*do it raw')
+  expect(seen.model).toHaveLength(0)
+  expect(seen.submitted.text).toBe('<system-reminder>note</system-reminder>\ndo it raw')
+  expect(rows(seen).at(-1).skip_reason).toBe('bypass')
 })
 
 test('nudge mode: NUDGE injected, no model call', async ($, on) => {
@@ -231,9 +267,24 @@ test('ack: no model call, unchanged', async ($, on) => {
   expectUnchanged(seen, 'lgtm')
 })
 
-test('headless without override: skipped, no model call', async ($, on) => {
+test('plain -p without override: headless, no model call', async ($, on) => {
   const seen = setup(on, { surfaces: [] })
   await submit($, 'make it faster', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expectUnchanged(seen, 'make it faster')
+  expect(rows(seen).at(-1).skip_reason).toBe('headless')
+})
+
+test('-p child that inherits the desktop entrypoint (no child-session flag): still headless', async ($, on) => {
+  const seen = setup(on, { surfaces: [], env: { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' } })
+  await submit($, 'make it faster', { origin: { kind: 'sdk' } })
+  expect(seen.model).toHaveLength(0)
+  expect(rows(seen).at(-1).skip_reason).toBe('headless')
+})
+
+test('typed origin with no surface outside the desktop app: headless, no model call', async ($, on) => {
+  const seen = setup(on, { surfaces: [] })
+  await submit($, 'make it faster', { origin: { kind: 'bridge' } })
   expect(seen.model).toHaveLength(0)
   expectUnchanged(seen, 'make it faster')
   expect(rows(seen).at(-1).skip_reason).toBe('headless')

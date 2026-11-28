@@ -3,7 +3,7 @@
 // The user's text is never rewritten (except stripping the "*" bypass); any failure before
 // next() makes the engine skip this hook, so the prompt goes through unchanged.
 import { INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from './instructions.js'
-import { buildModelInput, buildNotes, gate, parseReply, summaryLine } from './lib.js'
+import { buildModelInput, buildNotes, gate, parseReply, stripBypass, summaryLine } from './lib.js'
 
 const MODEL = 'haiku'
 const EFFORT = 'low'
@@ -28,11 +28,11 @@ export function register(on) {
     const mode = forced ?? DEFAULT_MODE
     if (mode === 'off') return next(e)
 
-    const skip = gate(e) ?? (!forced && (await isHeadless($)) ? 'headless' : null)
+    const skip = gate(e) ?? (await sessionSkip($, e, forced))
     if (skip) {
       $.ui.log(`enhancer: skip (${skip})`, { to: 'debug' })
       await writeMeta($, metaRow(mode, t0, { skip_reason: skip }))
-      return next(skip === 'bypass' ? { ...e, text: e.text.replace(/^\s*\*\s*/, '') } : e)
+      return next(skip === 'bypass' ? { ...e, text: stripBypass(e.text) } : e)
     }
 
     if (mode === 'nudge') {
@@ -114,11 +114,21 @@ async function isHeadless($) {
   return (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) !== 'claude-desktop'
 }
 
-// Typed by a person: terminal Enter ('composer'), desktop app and -p ('sdk'), Remote Control ('bridge').
+// 'sdk' is never a person typing (probe correction 1). With a surface (the desktop app) it's a host-injected message:
+// skip it even when forced. Headless it's a -p prompt: forced eval runs enhance it, anything else skips.
+async function sessionSkip($, e, forced) {
+  if (e.origin?.kind === 'sdk') {
+    if ((await $.session.surfaces()).length > 0) return 'origin:sdk'
+    return forced ? null : 'headless'
+  }
+  return !forced && (await isHeadless($)) ? 'headless' : null
+}
+
+// Typed by a person: terminal and desktop-app Enter ('composer'), Remote Control ('bridge'). 'sdk' never is.
 // Where nobody can answer, $.ui.ask rejects (7 ms under -p) and the question becomes an [assumed] line.
 // ponytail: no API flag tells a background desktop session apart; a question there waits until the owner opens it.
 async function isAskable($, e) {
-  if (!['composer', 'sdk', 'bridge'].includes(e.origin?.kind)) return false
+  if (!['composer', 'bridge'].includes(e.origin?.kind)) return false
   return !(await isHeadless($))
 }
 

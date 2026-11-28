@@ -14,14 +14,28 @@ const OPTION_RE = /^(option\s*)?\(?[a-d1-9]\)?[.)]?$/i
 const TAG_RE = /^<\\?~?[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+[\s/>]/
 const COMMAND_RE = /^\/[\w:.-]+(\s|$)/ // "/review x", not "/Users/me/app is broken"
 const IMAGE_RE = /\[Image #\d+\]/
+// The desktop app prepends host notes to the person's typed text (probe correction 1). Only leading blocks:
+// a mid-text tag is the person's own words, and <task-notification> stays a machine turn.
+const LEAD_REMINDERS_RE = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)*\s*/
 const ANSWERED_RE = /^[-*•\s]*(?:[a-z ]+:[-*•\s]*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
 const TURNS = 3
 const MAX_QUESTIONS = 3 // shared cap, so the judge (tools/judge) sees exactly what the mod would inject
 
+/** What the person typed: the prompt without the host's leading <system-reminder> blocks. */
+export function typedText(text) {
+  return String(text ?? '').replace(LEAD_REMINDERS_RE, '')
+}
+
+/** The prompt with the "*" bypass removed, any leading host blocks kept as they were. */
+export function stripBypass(text) {
+  const lead = LEAD_REMINDERS_RE.exec(text)[0]
+  return lead + text.slice(lead.length).replace(/^\*\s*/, '')
+}
+
 /** Why the prompt skips the model, or null to enhance it. `e` is the prompt.submit input. */
 export function gate(e) {
-  const text = (e.text ?? '').trim()
-  if (!text) return 'empty'
+  const text = typedText(e.text).trim()
+  if (!text) return String(e.text ?? '').trim() ? 'tag' : 'empty' // only host blocks: harness text
   if (e.command || COMMAND_RE.test(text)) return 'command'
   if (text.startsWith('!')) return 'bash'
   if (TAG_RE.test(text)) return 'tag'
@@ -84,7 +98,7 @@ export function buildNotes(p, answers = [], unanswered = []) {
 
 /** The model's input: the last text turns, then the draft, wrapped; at most `maxChars` before redaction. */
 export function buildModelInput(messages, draft, maxChars) {
-  const draftBlock = `<draft_to_restate_not_answer>\n${clip(String(draft ?? '').trim(), Math.floor(maxChars * 0.6))}\n</draft_to_restate_not_answer>`
+  const draftBlock = `<draft_to_restate_not_answer>\n${clip(typedText(draft).trim(), Math.floor(maxChars * 0.6))}\n</draft_to_restate_not_answer>`
   const texts = (Array.isArray(messages) ? messages : [])
     .filter((m) => m.role === 'user' || m.role === 'assistant')
     .map((m) => [m.role, stripInjected(m.text ?? '')])
