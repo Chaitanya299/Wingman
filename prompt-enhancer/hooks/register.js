@@ -2,20 +2,22 @@
 // (goal, resolved references, done check, [assumed] guesses) and ask up to 3 blocking questions.
 // The user's text is never rewritten (except stripping the "*" bypass); any failure before
 // next() makes the engine skip this hook, so the prompt goes through unchanged.
-import { INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from './instructions.js'
+import { ASK_INSTRUCTIONS, INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from './instructions.js'
 import { buildModelInput, buildNotes, gate, parseReply, stripBypass, summaryLine } from './lib.js'
+import { SIM_USER_SYSTEM, simUserPrompt } from './simuser.js'
 
 const MODEL = 'haiku'
 const EFFORT = 'low'
 const TIMEOUT_MS = 4500
 const MAX_TOKENS = 400
+const SIM_MAX_TOKENS = 200 // the eval's fake user (EVAL_SIM_INTENT)
 const MAX_NOTES_CHARS = 1500
 const MAX_INPUT_CHARS = 3000
 const MAX_QUESTIONS = 3
 const ASK_TIMEOUT_MS = 120000 // one budget for all of a prompt's questions
 const TIMED_OUT = Symbol('timed-out')
 const DEFAULT_MODE = 'nudge' // owner's choice 2026-11-29, per the sprint-1 eval rule; PROMPT_ENHANCER_MODE overrides it
-const MODES = ['enhance', 'nudge', 'off']
+const MODES = ['enhance', 'nudge', 'hybrid', 'off']
 const HISTORY_MESSAGES = 100 // tool calls and results are rows too; read past one agentic turn to find the last text turns
 const META_ROWS = 50 // metadata rows kept per session
 // ponytail: the store is one 4 MiB JSON file shared by every session; keep the newest 100 sessions' keys.
@@ -35,23 +37,32 @@ export function register(on) {
       return next(skip === 'bypass' ? { ...e, text: stripBypass(e.text) } : e)
     }
 
+    const context = e.context ?? []
     if (mode === 'nudge') {
       $.ui.log('nudge')
       await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length }))
-      return next({ ...e, context: [...(e.context ?? []), NUDGE] })
+      return next({ ...e, context: [...context, NUDGE] })
     }
 
-    const history = await $.session.messages({ last: HISTORY_MESSAGES })
-    const input = await $.session.redact(buildModelInput(history, e.text, MAX_INPUT_CHARS))
-    const r = await $.model.complete({
-      model: MODEL,
-      effort: EFFORT,
-      maxTokens: MAX_TOKENS,
-      timeoutMs: TIMEOUT_MS,
-      system: [{ text: INSTRUCTIONS, cache: true }],
-      prompt: input,
-    })
-    let p = r.isAnswered ? parseReply(r.text) : { skip: `model:${r.reason}` }
+    // Hybrid: always NUDGE; Haiku only picks questions, and its notes hold just the answers and [assumed] lines.
+    if (mode === 'hybrid') {
+      let p = await draftReply($, e, ASK_INSTRUCTIONS).catch(() => ({ skip: 'model:error' })) // any failure: NUDGE alone
+      // Same size check as enhance, on the largest the notes can get: every question assumed.
+      if (p.action === 'ask' && buildNotes({}, [], p.questions).length > MAX_NOTES_CHARS) p = { skip: 'too-long' }
+      const questions = p.action === 'ask' ? p.questions : []
+      if (!questions.length) {
+        $.ui.log('nudge')
+        await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length, ...(p.skip && { skip_reason: p.skip }) }))
+        return next({ ...e, context: [...context, NUDGE] })
+      }
+      const { answers, unanswered, asked } = await askAll($, e, questions, forced)
+      const notes = buildNotes({}, answers, unanswered)
+      $.ui.log(asked ? `nudge · asks ${asked}` : 'nudge')
+      await writeMeta($, metaRow(mode, t0, { action: 'ask', notes_chars: NUDGE.length + notes.length, asked, answered: answers.length }))
+      return next({ ...e, context: [...context, NUDGE, notes] })
+    }
+
+    let p = await draftReply($, e, INSTRUCTIONS)
     const questions = p.questions?.slice(0, MAX_QUESTIONS) ?? []
     // Size check on the largest the notes can get from the reply: every question assumed.
     if (!p.skip && p.action !== 'pass' && buildNotes(p, [], questions).length > MAX_NOTES_CHARS) p = { skip: 'too-long' }
@@ -61,39 +72,85 @@ export function register(on) {
       return next(e)
     }
 
-    const answers = []
-    const unanswered = []
-    let askable = questions.length > 0 && (await isAskable($, e))
-    let asked = 0
-    // A background session has nobody to answer, and no API flag says so: cap the wait for all questions.
-    // Measured live 2026-11-28: racing an open $.ui.ask against $.clock.sleep does not count toward
-    // the hook's 10 s limit (20 s unanswered, hook settled normally).
-    // ponytail: $.ui.ask can't be cancelled, so a timed-out dialog stays open and its late answer is ignored.
-    const stop = new AbortController()
-    const deadline = askable ? $.clock.sleep(ASK_TIMEOUT_MS, { signal: stop.signal }).then(() => TIMED_OUT, () => TIMED_OUT) : null
-    for (const q of questions) {
-      if (askable) {
-        asked += 1
-        try {
-          const a = await Promise.race([$.ui.ask(q.q, { options: q.options, header: 'Enhancer' }), deadline])
-          if (a !== TIMED_OUT) {
-            answers.push({ q: q.q, a })
-            continue
-          }
-        } catch {
-          // dismissed, or nobody to ask
-        }
-        askable = false // assume this one and the rest
-      }
-      unanswered.push(q)
-    }
-    stop.abort()
-
+    const { answers, unanswered, asked } = await askAll($, e, questions, forced)
     const notes = buildNotes(p, answers, unanswered)
     $.ui.log(summaryLine(notes, asked))
     await writeMeta($, metaRow(mode, t0, { action: p.action, notes_chars: notes.length, asked, answered: answers.length }))
-    return next({ ...e, context: [...(e.context ?? []), notes] })
+    return next({ ...e, context: [...context, notes] })
   })
+}
+
+// One Haiku call on the redacted conversation tail and draft; the parsed reply, or { skip } if unanswered.
+async function draftReply($, e, system) {
+  const history = await $.session.messages({ last: HISTORY_MESSAGES })
+  const input = await $.session.redact(buildModelInput(history, e.text, MAX_INPUT_CHARS))
+  const r = await $.model.complete({
+    model: MODEL,
+    effort: EFFORT,
+    maxTokens: MAX_TOKENS,
+    timeoutMs: TIMEOUT_MS,
+    system: [{ text: system, cache: true }],
+    prompt: input,
+  })
+  return r.isAnswered ? parseReply(r.text) : { skip: `model:${r.reason}` }
+}
+
+// Asks the questions in turn; one nobody answers becomes an [assumed] line, and so do the rest.
+// Forced eval runs with EVAL_SIM_INTENT ask the fake user instead, wherever they run; a failed answer is assumed alone.
+async function askAll($, e, questions, forced) {
+  const answers = []
+  const unanswered = []
+  const intent = forced && questions.length > 0 ? ((await $.env.get('EVAL_SIM_INTENT')) ?? '').trim() : ''
+  let askable = !intent && questions.length > 0 && (await isAskable($, e))
+  let asked = 0
+  // A background session has nobody to answer, and no API flag says so: cap the wait for all questions.
+  // Measured live 2026-11-28: racing an open $.ui.ask against $.clock.sleep does not count toward
+  // the hook's 10 s limit (20 s unanswered, hook settled normally).
+  // ponytail: $.ui.ask can't be cancelled, so a timed-out dialog stays open and its late answer is ignored.
+  const stop = new AbortController()
+  const deadline = askable ? $.clock.sleep(ASK_TIMEOUT_MS, { signal: stop.signal }).then(() => TIMED_OUT, () => TIMED_OUT) : null
+  for (const q of questions) {
+    if (intent) {
+      asked += 1
+      const a = await simAnswer($, intent, q)
+      if (a) answers.push({ q: q.q, a })
+      else unanswered.push(q)
+      continue
+    }
+    if (askable) {
+      asked += 1
+      try {
+        const a = await Promise.race([$.ui.ask(q.q, { options: q.options, header: 'Enhancer' }), deadline])
+        if (a !== TIMED_OUT) {
+          answers.push({ q: q.q, a })
+          continue
+        }
+      } catch {
+        // dismissed, or nobody to ask
+      }
+      askable = false // assume this one and the rest
+    }
+    unanswered.push(q)
+  }
+  stop.abort()
+  return { answers, unanswered, asked }
+}
+
+// The fake user's one-line answer, or '' on any failure (the question becomes [assumed]).
+async function simAnswer($, intent, q) {
+  try {
+    const r = await $.model.complete({
+      model: MODEL,
+      effort: EFFORT,
+      system: SIM_USER_SYSTEM,
+      prompt: simUserPrompt(intent, q.q, q.options),
+      maxTokens: SIM_MAX_TOKENS,
+      timeoutMs: TIMEOUT_MS,
+    })
+    return r.isAnswered ? r.text.replace(/\s+/g, ' ').trim() : ''
+  } catch {
+    return ''
+  }
 }
 
 // --- Session-type adapters (Stream A probe, docs/sprint/reports/probe.md).

@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { INSTRUCTIONS_VERSION, NUDGE } from '../hooks/instructions.js'
+import { ASK_INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE } from '../hooks/instructions.js'
+import { SIM_USER_SYSTEM } from '../hooks/simuser.js'
 
 const usage = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 const ENHANCE = `ACTION: enhance
@@ -267,6 +268,135 @@ test('nudge mode: NUDGE injected, no model call', async ($, on) => {
   expect(seen.submitted.text).toBe('make it faster')
   expect(seen.submitted.context).toEqual([NUDGE])
   expect(rows(seen).at(-1)).toMatchObject({ mode: 'nudge', action: 'nudge' })
+})
+
+const HEAD = "<enhancer_notes>\nReading of the user's message above, drafted by their prompt-enhancer. It may be wrong; where it differs from the user's words, the user's words win."
+const hybrid = { PROMPT_ENHANCER_MODE: 'hybrid' }
+
+test('hybrid ask: NUDGE plus a notes block with only the answers', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'The API server', env: hybrid })
+  await submit($, 'fix the build', { context: ['from another hook'] })
+  expect(seen.model).toHaveLength(1)
+  expect(seen.model[0].system).toBe(ASK_INSTRUCTIONS)
+  expect(seen.asks).toHaveLength(2)
+  expect(seen.submitted.text).toBe('fix the build')
+  expect(seen.submitted.context).toEqual([
+    'from another hook',
+    NUDGE,
+    `${HEAD}\nAnswers: Which build? → The API server; Keep the current Node version? → The API server\n</enhancer_notes>`,
+  ]) // the reply's Goal line is dropped
+  expect(shown(seen)).toEqual(['nudge · asks 2'])
+  expect(rows(seen).at(-1)).toMatchObject({ mode: 'hybrid', action: 'ask', asked: 2, answered: 2 })
+})
+
+test('hybrid ask, forced headless run: nobody to ask, questions become [assumed] lines', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'never used', surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'hybrid' } })
+  await submit($, 'fix the build', { origin: { kind: 'sdk' } })
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context).toEqual([
+    NUDGE,
+    `${HEAD}\nAssumptions: [assumed] Which build?: The web app; [assumed] Keep the current Node version?: Yes\n</enhancer_notes>`,
+  ])
+  expect(shown(seen)).toEqual(['nudge'])
+})
+
+test('hybrid pass: NUDGE alone, one model call, no question', async ($, on) => {
+  const seen = setup(on, { reply: 'ACTION: pass', env: hybrid })
+  await submit($, 'rename getUser to fetchUser in src/api/users.ts')
+  expect(seen.model).toHaveLength(1)
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(shown(seen)).toEqual(['nudge'])
+  expect(rows(seen).at(-1)).toMatchObject({ mode: 'hybrid', action: 'nudge', asked: 0 })
+})
+
+test('hybrid: a reply with notes but no questions adds nothing beyond NUDGE', async ($, on) => {
+  const seen = setup(on, { env: hybrid }) // default reply is ACTION: enhance with Goal/Done when
+  await submit($, 'same for reports')
+  expect(seen.submitted.context).toEqual([NUDGE])
+})
+
+test('hybrid model failure (unanswered): NUDGE alone, reason recorded', async ($, on) => {
+  const seen = setup(on, { reply: () => ({ value: { isAnswered: false, reason: 'aborted', usage } }), env: hybrid })
+  await submit($, 'make it faster')
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(shown(seen)).toEqual(['nudge'])
+  expect(rows(seen).at(-1)).toMatchObject({ mode: 'hybrid', action: 'nudge', skip_reason: 'model:aborted' })
+})
+
+test('hybrid notes over 1,500 chars: NUDGE alone, no question asked', async ($, on) => {
+  const seen = setup(on, { reply: `ACTION: ask\nQ: ${'which part '.repeat(140)}? || A || B`, answer: 'A', env: hybrid })
+  await submit($, 'make it faster')
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'nudge', skip_reason: 'too-long' })
+})
+
+test('hybrid model failure (call denied): NUDGE alone, not skipped', async ($, on) => {
+  const seen = setup(on, { reply: () => ({ deny: 'model calls are off' }), env: hybrid })
+  await submit($, 'make it faster')
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'nudge', skip_reason: 'model:error' })
+})
+
+// Model replies in call order: a string is an answered reply, an object is the stub's result as is.
+const inOrder = (...rs: (string | object)[]) => () => {
+  const r = rs.shift()
+  return typeof r === 'string' ? { value: { isAnswered: true, text: r, usage } } : r
+}
+const INTENT = 'the API server build; keep Node as it is'
+const sdk = { origin: { kind: 'sdk' } } // a headless -p prompt (with surfaces: [])
+
+test('fake user (forced enhance + EVAL_SIM_INTENT): each question answered by the model, no dialog, even headless', async ($, on) => {
+  const seen = setup(on, { reply: inOrder(ASK, 'The API server', ' Yes,\n keep it '), surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance', EVAL_SIM_INTENT: INTENT } })
+  await submit($, 'fix the build', sdk)
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.model).toHaveLength(3)
+  expect(seen.model[1]).toMatchObject({ model: 'haiku', effort: 'low', maxTokens: 200, timeoutMs: 4500 })
+  expect(seen.model[1].system).toBe(SIM_USER_SYSTEM)
+  expect(seen.model[1].prompt).toBe(`<intent>\n${INTENT}\n</intent>\n<question>\nWhich build?\n</question>\n<options>\n- The web app\n- The API server\n</options>`)
+  const notes = seen.submitted.context[0]
+  expect(notes).toContain('Answers: Which build? → The API server; Keep the current Node version? → Yes, keep it')
+  expect(notes).not.toContain('[assumed]')
+  expect(shown(seen)).toEqual(['goal · 0 assumed · asks 2'])
+  expect(rows(seen).at(-1)).toMatchObject({ action: 'ask', asked: 2, answered: 2 })
+})
+
+test('fake user in hybrid: NUDGE plus the fake answers', async ($, on) => {
+  const seen = setup(on, { reply: inOrder(ASK, 'The web app', 'Yes'), surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'hybrid', EVAL_SIM_INTENT: INTENT } })
+  await submit($, 'fix the build', sdk)
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context).toEqual([NUDGE, `${HEAD}\nAnswers: Which build? → The web app; Keep the current Node version? → Yes\n</enhancer_notes>`])
+  expect(shown(seen)).toEqual(['nudge · asks 2'])
+})
+
+test('fake user failure: a denied or unanswered answer becomes [assumed]; later questions are still asked', async ($, on) => {
+  const ask3 = `${ASK}\nQ: Run the tests after? || Yes || No`
+  const seen = setup(on, {
+    reply: inOrder(ask3, { deny: 'model calls are off' }, { value: { isAnswered: false, reason: 'aborted', usage } }, 'No'),
+    surfaces: [],
+    env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance', EVAL_SIM_INTENT: INTENT },
+  })
+  await submit($, 'fix the build', sdk)
+  const notes = seen.submitted.context[0]
+  expect(notes).toContain('Assumptions: [assumed] Which build?: The web app; [assumed] Keep the current Node version?: Yes')
+  expect(notes).toContain('Answers: Run the tests after? → No')
+  expect(rows(seen).at(-1)).toMatchObject({ asked: 3, answered: 1 })
+})
+
+test('EVAL_SIM_INTENT without a forced mode: the person is asked, no fake user', async ($, on) => {
+  const seen = setup(on, { reply: ASK, answer: 'The API server', env: { EVAL_SIM_INTENT: INTENT } })
+  await submit($, 'fix the build')
+  expect(seen.model).toHaveLength(1)
+  expect(seen.asks).toHaveLength(2)
+})
+
+test('forced mode with a blank EVAL_SIM_INTENT: as if unset, [assumed] lines and no fake-user call', async ($, on) => {
+  const seen = setup(on, { reply: ASK, surfaces: [], env: { EVAL_PROMPT_ENHANCER_MODE: 'enhance', EVAL_SIM_INTENT: '  ' } })
+  await submit($, 'fix the build', sdk)
+  expect(seen.model).toHaveLength(1)
+  expect(seen.asks).toHaveLength(0)
+  expect(seen.submitted.context[0]).toContain('[assumed] Which build?: The web app')
 })
 
 test('bypass: "*" stripped, no model call', async ($, on) => {

@@ -1,5 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 import { buildModelInput, buildNotes, parseReply } from '../hooks/lib.js'
+import { simUserPrompt } from '../hooks/simuser.js'
+
+test('simUserPrompt: a plain-text question (no options) has no <options> block', async () => {
+  expect(simUserPrompt('csv only', 'Which format?')).toBe('<intent>\ncsv only\n</intent>\n<question>\nWhich format?\n</question>')
+})
 
 // Regression checks for the adversarial review fixes (2026-11-28).
 
