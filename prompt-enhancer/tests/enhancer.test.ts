@@ -352,7 +352,8 @@ test('fake user (forced enhance + EVAL_SIM_INTENT): each question answered by th
   await submit($, 'fix the build', sdk)
   expect(seen.asks).toHaveLength(0)
   expect(seen.model).toHaveLength(3)
-  expect(seen.model[1]).toMatchObject({ model: 'haiku', effort: 'low', maxTokens: 200, timeoutMs: 4500 })
+  expect(seen.model[0]).toMatchObject({ model: 'haiku', timeoutMs: 4500 }) // the enhancer call is unchanged
+  expect(seen.model[1]).toMatchObject({ model: 'sonnet', effort: 'low', maxTokens: 200, timeoutMs: 15000 })
   expect(seen.model[1].system).toBe(SIM_USER_SYSTEM)
   expect(seen.model[1].prompt).toBe(`<intent>\n${INTENT}\n</intent>\n<question>\nWhich build?\n</question>\n<options>\n- The web app\n- The API server\n</options>`)
   const notes = seen.submitted.context[0]

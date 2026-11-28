@@ -1,13 +1,13 @@
 # Sprint 2, stream P (plugin): report
 
-Status 2026-11-29: P1 hybrid mode and P2 fake user are built, verified and committed (`b3ba423`). P3, the fix for the fake user leaking its intent, is built and tested but not live-checked (the eval stream re-checks leaks). `claude plugin test`: 120 pass, 0 fail. `claude plugin validate ./prompt-enhancer` passes; its only warning is the existing missing `author`. Forced live smokes (before P3): 4 of the 8 allowed `claude -p` runs, about $0.008 in all. This stream commits nothing itself.
+Status 2026-11-29: P1 hybrid mode and P2 fake user are built, verified and committed (`b3ba423`). P3, the fix for the fake user leaking its intent, is built and tested but not live-checked (the eval stream re-checks leaks). P4 moves the fake user to Sonnet low (owner's decision); also not live-checked. `claude plugin test`: 120 pass, 0 fail. `claude plugin validate ./prompt-enhancer` passes; its only warning is the existing missing `author`. Forced live smokes (before P3): 4 of the 8 allowed `claude -p` runs, about $0.008 in all. This stream commits nothing itself.
 
 ## Files
 
 | File | Change |
 |---|---|
 | `prompt-enhancer/hooks/instructions.js` | `ASK_INSTRUCTIONS` (hybrid's questions-only system prompt: `ACTION: pass` or `ACTION: ask` + 1–3 `Q:` lines, three examples). `INSTRUCTIONS_VERSION` v002 → v003. `INSTRUCTIONS` and `NUDGE` are unchanged. |
-| `prompt-enhancer/hooks/register.js` | `MODES` gains `'hybrid'`. New hybrid branch. The model call and the ask loop now live in shared functions `draftReply($, e, system)` and `askAll($, e, questions, forced)`, so enhance behaves as before. P2: `askAll` uses the fake user when the mode is forced and `EVAL_SIM_INTENT` is non-blank, through `simAnswer()` and `SIM_MAX_TOKENS = 200`. |
+| `prompt-enhancer/hooks/register.js` | `MODES` gains `'hybrid'`. New hybrid branch. The model call and the ask loop now live in shared functions `draftReply($, e, system)` and `askAll($, e, questions, forced)`, so enhance behaves as before. P2: `askAll` uses the fake user when the mode is forced and `EVAL_SIM_INTENT` is non-blank, through `simAnswer()`. P4: the fake user has its own constants, `SIM_MODEL = 'sonnet'`, `SIM_EFFORT = 'low'`, `SIM_TIMEOUT_MS = 15000` and `SIM_MAX_TOKENS = 200`. |
 | `prompt-enhancer/hooks/simuser.js` (new) | `SIM_USER_SYSTEM`, `simUserPrompt(intent, question, options = [])` and, from P3, `cleanSimAnswer(text, options = [])`. Plain module, no `$`; E3 imports the same exports. With no options (an agent's plain-text question, E3) the prompt has no `<options>` block. |
 | `prompt-enhancer/tests/enhancer.test.ts` | +12 tests (7 hybrid, 5 fake user), plus the `inOrder()` helper for sequential model replies. P3 changed the hybrid fake-user test to cover a leaked answer. |
 | `prompt-enhancer/tests/lib.test.ts` | +1 test for `simUserPrompt` with no options; P3: +10 `cleanSimAnswer` tests. |
@@ -24,7 +24,8 @@ Status 2026-11-29: P1 hybrid mode and P2 fake user are built, verified and commi
 - Meta rows: `action` is `nudge` or `ask`; `notes_chars` counts `NUDGE` plus the notes.
 
 **Fake user.** This applies only when `EVAL_PROMPT_ENHANCER_MODE` forces a mode and `EVAL_SIM_INTENT` is non-blank.
-- Each question goes to `$.model.complete({ model: 'haiku', effort: 'low', system: SIM_USER_SYSTEM, prompt: simUserPrompt(intent, q, options), maxTokens: 200, timeoutMs: 4500 })`, never to `$.ui.ask`, and `isAskable` is ignored.
+- Each question goes to `$.model.complete({ model: 'sonnet', effort: 'low', system: SIM_USER_SYSTEM, prompt: simUserPrompt(intent, q, options), maxTokens: 200, timeoutMs: 15000 })`, never to `$.ui.ask`, and `isAskable` is ignored.
+- P4: this was Haiku with a 4.5 s timeout until the owner switched it. In the eval stream's replays, Haiku got 2 of 4 tricky text questions wrong and Sonnet low got 4 of 4 right, at about 3–6 s per answer. Sonnet low also matches `fair.py`'s `SIM_MODEL`, which the harness checks before a run. Time inside `$.model.complete` doesn't count toward the 10 s hook limit. The everyday enhance/hybrid call stays on Haiku.
 - The reply goes through `cleanSimAnswer` (P3, below).
 - A failed answer (unanswered, denied, or `''` after cleaning) becomes an `[assumed]` line for that question only. Later questions are still asked.
 - `asked` counts fake questions too.
@@ -109,6 +110,7 @@ The fake user picked the option that matches the intent and didn't reveal more (
 
 ## Open / notes for the coordinator and stream E
 
+- **P4 not live-checked:** the fake user's Sonnet call was checked by test only. The live smokes above ran with Haiku as the fake user. I checked `fair.py`'s `sim_setting()` against the new `register.js`: it reads `('sonnet', 'low')`.
 - **P3 not live-checked:** no `claude -p` runs for P3, per the coordinator; the eval stream re-checks leaks in a mini smoke. The first four `cleanSimAnswer` cases are the smoke-2 leaks, verbatim.
 - **Commit split (resolved):** the P1 commit `b6e2de7` imported `./simuser.js` before the file was committed. `b3ba423` committed it.
 - **Hybrid size check (added at the owner's request):** hybrid now has the same `MAX_NOTES_CHARS` check as enhance. Too-long questions mean `NUDGE` alone, with `skip_reason: 'too-long'` in the meta row. This came after the smokes, so it is checked by test only.

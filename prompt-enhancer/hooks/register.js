@@ -10,7 +10,12 @@ const MODEL = 'haiku'
 const EFFORT = 'low'
 const TIMEOUT_MS = 4500
 const MAX_TOKENS = 400
-const SIM_MAX_TOKENS = 200 // the eval's fake user (EVAL_SIM_INTENT)
+// The eval's fake user (EVAL_SIM_INTENT): Sonnet low, the same model as the harness's text answers (owner, 2026-11-29).
+// Its time inside $.model.complete doesn't count toward the 10 s hook limit.
+const SIM_MODEL = 'sonnet'
+const SIM_EFFORT = 'low'
+const SIM_TIMEOUT_MS = 15000
+const SIM_MAX_TOKENS = 200
 const MAX_NOTES_CHARS = 1500
 const MAX_INPUT_CHARS = 3000
 const MAX_QUESTIONS = 3
@@ -140,12 +145,12 @@ async function askAll($, e, questions, forced) {
 async function simAnswer($, intent, q) {
   try {
     const r = await $.model.complete({
-      model: MODEL,
-      effort: EFFORT,
+      model: SIM_MODEL,
+      effort: SIM_EFFORT,
       system: SIM_USER_SYSTEM,
       prompt: simUserPrompt(intent, q.q, q.options),
       maxTokens: SIM_MAX_TOKENS,
-      timeoutMs: TIMEOUT_MS,
+      timeoutMs: SIM_TIMEOUT_MS,
     })
     return r.isAnswered ? cleanSimAnswer(r.text, q.options) : ''
   } catch {
