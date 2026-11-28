@@ -33,6 +33,9 @@ const CASES: [Record<string, unknown>, string | null][] = [
   [{ text: '<system-reminder>a</system-reminder>\n<system-reminder>b</system-reminder>\n' }, 'tag'],
   // the desktop app prepends host notes to typed prompts (probe correction 1): gate what the person typed
   [{ text: '<system-reminder>\nLinked sessions now …\n</system-reminder>\n\ndesktop done' }, null],
+  [{ text: '<system-reminder id="d8696f1137349307">\nA message arrived while you worked\n</system-reminder>\n\nadd csv export to reports' }, null],
+  [{ text: '<system-reminder id="x1">only a note</system-reminder>' }, 'tag'],
+  [{ text: '<system-reminderish>not a host note</system-reminderish> fix it' }, 'tag'],
   [{ text: '<system-reminder>a</system-reminder>\n<system-reminder>b</system-reminder>\nfix the login bug' }, null],
   [{ text: '<system-reminder>a</system-reminder>\nlgtm' }, 'ack'],
   [{ text: '<system-reminder>a</system-reminder>\n*do it raw' }, 'bypass'],

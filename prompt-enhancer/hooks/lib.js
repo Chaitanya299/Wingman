@@ -16,7 +16,8 @@ const COMMAND_RE = /^\/[\w:.-]+(\s|$)/ // "/review x", not "/Users/me/app is bro
 const IMAGE_RE = /\[Image #\d+\]/
 // The desktop app prepends host notes to the person's typed text (probe correction 1). Only leading blocks:
 // a mid-text tag is the person's own words, and <task-notification> stays a machine turn.
-const LEAD_REMINDERS_RE = /^(?:\s*<system-reminder>[\s\S]*?<\/system-reminder>)*\s*/
+// The opening tag may carry attributes, e.g. <system-reminder id="…"> on messages queued while a turn ran.
+const LEAD_REMINDERS_RE = /^(?:\s*<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>)*\s*/
 const ANSWERED_RE = /^[-*•\s]*(?:[a-z ]+:[-*•\s]*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
 const TURNS = 3
 const MAX_QUESTIONS = 3 // shared cap, so the judge (tools/judge) sees exactly what the mod would inject
