@@ -17,24 +17,26 @@ flowchart TD
 
 ## Done
 - Plan researched, fact-checked and reviewed by Codex (2026-11-28): `docs/prompt-enhancer-plan.md`, mirrored in the Claude Doc "Prompt Enhancer for Claude Code – Plan".
-- Folder is a git repo; `main` holds the enhancer (3 commits, not pushed).
-- Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer`, `sdk`, `bridge`) from machine turns; `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s.
-- Phase 2 enhancer v1 (Stream B): `prompt-enhancer/`, instructions v002, 64 tests (42 gate decisions), `claude plugin validate` passes. Live `-p` check: notes reach Claude as context, the hook adds 0.85–1.86 s (median 1.16 s) with the other prompt hooks on. Report: `docs/sprint/reports/enhancer.md`.
+- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) is 2 commits behind and holds no personal data (checked 2026-11-29).
+- Phase 0: `~/.claude/settings.json` backed up (`settings.json.bak-2026-11-28-prompt-enhancer`); every ruflo hook timeout converted from milliseconds to seconds (longest now 30 s); the iTerm hook has a 5 s timeout; the 3-line preference is in `~/.claude/CLAUDE.md`.
+- Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer`, `sdk`, `bridge`) from machine turns; `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s. Owner checklist done: `$.ui.ask` works inside `prompt.submit` in an interactive terminal (answer after 14.7 s, Esc rejects); cron firings are `scheduled-trigger` with `isMeta`; `!` and `/cost` never fire it.
+- Phase 2 enhancer v1 (Stream B): `prompt-enhancer/`, instructions v002, `claude plugin validate` passes. Live `-p` check: notes reach Claude as context, the hook adds 0.85–1.86 s (median 1.16 s) with the other prompt hooks on. Report: `docs/sprint/reports/enhancer.md`.
+- Review fixes and question timeout (merged 2026-11-29, `f075db1`): 13 confirmed review findings fixed (7 in the plugin, 6 in the eval harness and judge); a scripted `claude -p` inside a session (`CLAUDE_CODE_CHILD_SESSION`) is headless; `ASK_TIMEOUT_MS = 120000` caps the wait for all of a prompt's questions, verified live not to trip the 10 s hook limit. 78 tests pass.
+- Installed for all projects as `prompt-enhancer@promptenh-local` (local marketplace `.claude-plugin/marketplace.json`, read in place from `prompt-enhancer/`, so the checked-out branch is what sessions run).
 
 ## In progress
-- Phase 5 eval harness (Stream C): built, suite loads 21 cases; model smoke not run yet. `docs/sprint/reports/evals.md`.
+- Eval comparison (Stream C): no plugin / nudge / enhance (ours, v002) / enhance (ALT build, frozen copy), 21 cases × 3 runs. A first attempt hit the plan usage limit; the rerun is going. Results: `docs/sprint/reports/evals.md`.
 
 ## Next up
-- Phase 0: back up `~/.claude/settings.json`, set the ruflo UserPromptSubmit hook timeout 10000 → 10, add timeout 5 to the iTerm hook, take an `/insights` snapshot, add the 3-line standing preference to `~/.claude/CLAUDE.md`.
-- Owner's probe checklist (~8 min): `docs/sprint/reports/probe-user-checklist.md`.
-- Phase 3 behaviour check: 10 real interactive prompts (5 with a gap, 5 clear).
+- Owner: `/insights` snapshot (the before-baseline).
+- Phase 3 behaviour check: 10 real interactive prompts in a new Desktop session (5 with a gap, 5 clear).
+- Phase 4: two weeks of normal use, then compare `/insights`.
 
 ## Blocked / needs research
-- Does `$.ui.ask` work inside `prompt.submit` in an interactive session? It rejects in `-p` (7 ms, questions become `[assumed]` lines); interactive needs the owner checklist.
-- Does a Desktop Code-tab session report a surface? The adapters enhance and ask there either way; unverified.
-- Does `prompt.submit` fire on `/loop` and scheduled tasks? (owner checklist)
+- Does `$.ui.ask` draw its dialog in the Desktop Code tab? The adapters enhance and ask there; unverified (Phase 3 covers it).
 
 ## Known issues
-- The existing ruflo UserPromptSubmit hook has `"timeout": 10000` (seconds, about 2.8 h) and the iTerm hook has none. Not fixed yet (Phase 0).
+- A question dialog that hits the 120 s timeout stays open (`$.ui.ask` can't be cancelled); a late answer is ignored.
+- No API flag tells a background Desktop session apart; questions there wait up to 120 s.
 - `$.session.redact` doesn't mask `AKIA…` AWS keys.
 - Haiku at `effort: 'low'` can return `empty-reply` on hard prompts; the hook fails open (prompt unchanged).
