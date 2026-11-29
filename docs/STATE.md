@@ -7,8 +7,8 @@ Ship a Claude Code prompt-enhancer mod that turns rough prompts into short inten
 ```mermaid
 flowchart TD
   U[User types a prompt] --> M["prompt-enhancer mod (prompt.submit)"]
-  M -->|"skipped, pass, or error"| A[Claude Code agent]
-  M -->|"not skipped"| H["Haiku 5.5 via $.model.complete"]
+  M -->|"nudge (default): fixed note; skip or error: unchanged"| A[Claude Code agent]
+  M -->|"enhance or hybrid"| H["Haiku 5.5 via $.model.complete"]
   I[(Instructions file)] --> H
   H -->|"enhance: notes as context"| A
   H -->|ask| Q["$.ui.ask: up to 3 questions"]
@@ -24,10 +24,12 @@ flowchart TD
 - Review fixes and question timeout (merged 2026-11-29, `f075db1`): 13 confirmed review findings fixed (7 in the plugin, 6 in the eval harness and judge); a scripted `claude -p` inside a session (`CLAUDE_CODE_CHILD_SESSION`) is headless; `ASK_TIMEOUT_MS = 120000` caps the wait for all of a prompt's questions, verified live not to trip the 10 s hook limit. 78 tests pass.
 - Desktop app (2026-11-29, Stream A's live Desktop check with the owner): typed prompts arrive as `origin.kind: 'composer'` with `surfaces: ['desktop']`, and can start with host `<system-reminder>` blocks such as "Linked sessions now…"; host-injected messages are `sdk`. `$.ui.ask` draws its dialog in the Desktop Code tab. At `session.start` Desktop reports `isInteractive: false` with no surface yet, so neither is used.
 - Desktop origin fix (merged 2026-11-29, `7f0e8af` + `e480cc2`): the gate and the Haiku draft use the typed text with leading host `<system-reminder>` blocks stripped (including ones whose opening tag has attributes); a prompt that is only host blocks is `tag`; `sdk` with a surface is skipped as `origin:sdk`, headless `sdk` is enhanced only when forced for evals; `isAskable` accepts `composer` and `bridge` only. 94 tests pass. Checked against every prompt the probe recorded on this machine (the probe clips text at 400 characters, so full-length notes were checked by constructed cases).
-- Eval comparison (Stream C, assumption mode, 21 cases × 3 runs, ≈ $70): Δ vs no plugin: nudge +0.082, enhance (ours, v002) +0.008, enhance (ALT) −0.013; every 95% CI includes 0. Pre-set rule: SWITCH TO NUDGE. Ours vs ALT +0.021, within noise. Nudge's lead is only in the 11 gap cases, where asking in text scores as a pass and the enhancers cannot ask (`$.ui.ask` rejects in eval), so the enhancers' question dialog was not measured. Details and caveats: `docs/sprint/reports/evals.md`.
+- Eval comparison (Stream C, assumption mode, 21 cases × 3 runs, ≈ $70): Δ vs no plugin: nudge +0.082, enhance (ours, v002) +0.008, enhance (ALT) −0.013; every 95% CI includes 0. Pre-set rule: SWITCH TO NUDGE. Ours vs ALT +0.021, within noise. Nudge's lead is only in the 11 gap cases, where asking in text scores as a pass and the enhancers cannot ask (`$.ui.ask` rejects in eval), so the enhancers' question dialog was not measured. Details and caveats: `docs/sprint/reports/evals.md`. Superseded by the sprint 2 fair eval.
+- Sprint 2 plugin (merged 2026-11-29, `82400d0`): nudge is the everyday default (`PROMPT_ENHANCER_MODE` overrides), and the plugin is reinstalled user-wide with it. New `hybrid` mode: the nudge note plus Haiku questions only (`ASK_INSTRUCTIONS`). Eval-only fake user (`hooks/simuser.js`, Sonnet low, `EVAL_SIM_INTENT`). 120 tests pass.
+- Sprint 2 fair eval (`prompt-enhancer/evals/fair.py`, $24.96): a fake user answers every question in every arm, pop-up or text, and only the final work is graded. 20 cases × 3 runs: off 0.747, nudge 0.737, enhance 0.646, hybrid 0.783; every Δ inside noise; pre-set rule keeps nudge. Sprint 2 spend $30.72 of the $60 cap. Report: `docs/sprint2/reports/evals.md`.
 
 ## In progress
-- `prompt-enhancer@promptenh-local` was installed for all projects (2026-11-28 14:30 UTC, local marketplace `.claude-plugin/marketplace.json`, read in place) but uninstalled at 14:44 UTC by an unknown session or the plugin UI. Reinstall, and which default mode (nudge per the eval rule, or enhance pending Phase 3), waits on the owner.
+- None.
 
 ## Next up
 - Owner: `/insights` snapshot (the before-baseline).
@@ -42,3 +44,6 @@ flowchart TD
 - No API flag tells a background Desktop session apart; questions there wait up to 120 s.
 - `$.session.redact` doesn't mask `AKIA…` AWS keys.
 - Haiku at `effort: 'low'` can return `empty-reply` on hard prompts; the hook fails open (prompt unchanged).
+- Nudge alone doesn't beat no plugin in the fair eval (Δ −0.010): the default rests on the pre-set rule, not a measured gain.
+- The eval fake user sometimes volunteers extra intent detail in its answers.
+- 272 sprint-1 eval sandbox dirs (`/private/tmp/e-*`) and the sprint-2 kept work dir remain and may hold account config; delete on the owner's OK.
