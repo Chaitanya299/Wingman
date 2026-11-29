@@ -21,14 +21,14 @@ type Opts = {
   messages?: unknown[]
   answer?: string
   slowAnswer?: true // the person never answers within the test's clock
-  store?: Map<string, unknown>
+  store?: Map<string, unknown> // replaces the default store, which has verbose saved as off
 }
 
 // Stubs for everything the mod calls; `seen` records what reached them.
 function setup(on, o: Opts = {}) {
   let askStarted = () => {}
   const seen = {
-    model: [] as any[], logs: [] as any[], asks: [] as any[], submitted: undefined as any, store: o.store ?? new Map<string, unknown>(),
+    model: [] as any[], logs: [] as any[], asks: [] as any[], submitted: undefined as any, store: o.store ?? new Map<string, unknown>([['enhancer:verbose', false]]),
     clock: mock.clock(on),
     askStarted: new Promise<void>((r) => { askStarted = r }),
   }
@@ -458,7 +458,7 @@ test('EVAL_PROMPT_ENHANCER_MODE=off: untouched, nothing stored', async ($, on) =
   await submit($, '*make it faster')
   expect(seen.model).toHaveLength(0)
   expectUnchanged(seen, '*make it faster')
-  expect(seen.store.size).toBe(0)
+  expect([...seen.store.keys()]).toEqual(['enhancer:verbose']) // only the seeded switch
 })
 
 test('an unknown EVAL_PROMPT_ENHANCER_MODE falls back to the default mode', async ($, on) => {
@@ -526,7 +526,13 @@ test('model input: <= 3,000 chars, last text turns only, draft wrapped, redacted
 // Verbose mode (/wingman-verbose): the visible line carries exactly what was injected; the model's input is unchanged.
 const verboseOn = () => new Map<string, unknown>([['enhancer:verbose', true]])
 
-test('verbose off: nudge shows only the summary line', async ($, on) => {
+test('verbose never set: on by default, nudge shows the exact note', async ($, on) => {
+  const seen = setup(on, { rawEnv: {}, store: new Map() })
+  await submit($, 'make it faster')
+  expect(shown(seen)).toEqual([`nudge\n${NUDGE}`])
+})
+
+test('verbose saved off: nudge shows only the summary line', async ($, on) => {
   const seen = setup(on, { rawEnv: {} })
   await submit($, 'make it faster')
   expect(shown(seen)).toEqual(['nudge'])

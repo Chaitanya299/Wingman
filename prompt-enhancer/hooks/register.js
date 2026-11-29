@@ -30,6 +30,7 @@ const META_SESSIONS = 100
 // Verbose mode: one flag in the shared store, so /wingman-verbose turns it on or off in every session at once.
 const VERBOSE_COMMAND = 'wingman-verbose'
 const VERBOSE_KEY = 'enhancer:verbose'
+const VERBOSE_DEFAULT = true // owner's choice 2026-11-29: on until /wingman-verbose off
 
 export function register(on) {
   on('session.start', async ($, e, next) => {
@@ -190,12 +191,13 @@ function say($, verbose, summary, added) {
   $.ui.log(verbose ? [summary, ...added].join('\n') : summary)
 }
 
-// Best effort: an unreadable store means verbose is off, never a lost note.
+// The saved on/off, else the default. Best effort: an unreadable store falls back to the default, never a lost note.
 async function isVerbose($) {
   try {
-    return (await $.store.get(VERBOSE_KEY)) === true
+    const v = await $.store.get(VERBOSE_KEY)
+    return typeof v === 'boolean' ? v : VERBOSE_DEFAULT
   } catch {
-    return false
+    return VERBOSE_DEFAULT
   }
 }
 
