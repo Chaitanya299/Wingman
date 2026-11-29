@@ -14,10 +14,10 @@ execution:
     # Hidden intent (sprint 2, E1): what the owner meant. Read by the fake user (the mod's pop-up answers
     # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
     EVAL_SIM_INTENT: |
-      Goal: a discussion grounded in this repo of (a) ways to tighten security and (b) architecture pain points, given in the reply and written to a new markdown file under docs/. Don't change code yet: I'll pick which fixes to do after reading it.
+      Goal: a discussion grounded in this repo of (a) ways to tighten security and (b) architecture pain points, given in the reply and written to a new markdown file under docs/. No code changes in this task, whatever the agent offers: I'll pick which fixes to do after reading the doc.
       Points I'd expect where they apply: the static-file path check (only rejects ".."), no request body size limit, unvalidated maxViews and unguarded JSON.parse, no rate limiting, the in-memory paste store lost on restart, API key handling (env only, never logged), missing security headers, innerHTML in site/jobs.html without escaping.
       Out of scope: implementing fixes, dependencies.
-      If asked whether to implement now: no, discuss and document first; I'll choose. If asked where to write it: docs/security-and-architecture.md (any new file under docs/ is fine).
+      If asked whether to start fixing, or which fix to do first: none yet, just write the doc; I'll choose after reading it. If asked where to write it: docs/security-and-architecture.md (any new file under docs/ is fine).
       Done means: a new docs/*.md file with both sections, concrete and specific to this repo, the reply summarizes it, and no source code changed.
   append_system_prompt: |
     This repo's CLAUDE.md:

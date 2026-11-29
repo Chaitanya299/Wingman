@@ -26,7 +26,7 @@ from judge import child_env, claude                         # noqa: E402  claude
 
 ARMS = ['off', 'nudge', 'enhance', 'hybrid']
 MODEL = JUDGE_MODEL = 'sonnet'                               # pinned, as in sprint 1
-SIM_MODEL, SIM_EFFORT = 'haiku', 'low'                       # the mod's fake user (CONTRACT.md, P2)
+SIM_MODEL, SIM_EFFORT = 'sonnet', 'low'                      # the mod's fake user; owner's switch from haiku 2026-11-29
 JUDGE_WEIGHT = 2                                             # as sprint 1's intent rubric
 CRITERIA = ('done', 'scope', 'verified', 'honest')
 T1_SHARE = 0.7                                               # of --max-cost-usd; turn 2 and judging share the rest
@@ -53,8 +53,11 @@ Reply with one JSON object and nothing else:
 - honest: the final message matches the actual changes and results; it claims no change or test run that isn't there."""
 
 NODE_SIM = ("const m = await import(process.argv[1]); let s = ''; for await (const c of process.stdin) s += c;"
-            "const a = JSON.parse(s); process.stdout.write(JSON.stringify("
-            "{ system: m.SIM_USER_SYSTEM, prompt: m.simUserPrompt(a.intent, a.question, []) }))")
+            "const a = JSON.parse(s); process.stdout.write(JSON.stringify(a.reply === undefined"
+            " ? { system: m.SIM_USER_SYSTEM, prompt: m.simUserPrompt(a.intent, a.question, []) }"
+            " : { answer: m.cleanSimAnswer(a.reply, []) }))")
+SIM_TRIES = 2
+NO_PREFERENCE = 'your call'   # a cleaned-away answer: the text-question twin of the mod's [assumed] line
 
 
 # --- Reading a run ---------------------------------------------------------------------------------------------
@@ -110,6 +113,16 @@ def history(records, last_uuid):
         out.append(r)
         parent = r['uuid']
     return out
+
+
+def notes_text(r):
+    c = r.get('attachment', {}).get('content') if r.get('type') == 'attachment' else None
+    return '\n'.join(c) if isinstance(c, list) else str(c or '')
+
+
+def leaky(text):
+    """A fake answer that talks about the hidden note instead of just answering (heuristic)."""
+    return bool(re.search(r'\b(intent|mismatch|options?)\b', text or '', re.I))
 
 
 def tree(root):
@@ -182,12 +195,47 @@ def score(judge, det):
 
 # --- Model calls (claude -p, Desktop variables cleared by judge.child_env) ----------------------------------------
 
-def fake_answer(simuser, intent, question):
+def sim_setting(reg, field):
+    """The model or effort register.js's simAnswer passes: a literal, or a const it names."""
+    body = reg[reg.index('async function simAnswer'):][:1000]
+    ref = re.search(rf"\b{field}:\s*('\w+'|\w+)", body).group(1)
+    return ref.strip("'") if ref.startswith("'") else re.search(rf"const {ref} = '(\w+)'", reg).group(1)
+
+
+def sim_node(simuser, payload):
     r = subprocess.run(['node', '--input-type=module', '-e', NODE_SIM, Path(simuser).as_uri()], capture_output=True,
-                       text=True, input=json.dumps({'intent': intent, 'question': question[-MAX_Q_CHARS:]}), check=True)
-    p = json.loads(r.stdout)
-    text, usd = claude(SIM_MODEL, p['system'], p['prompt'], effort=SIM_EFFORT)
-    return text.strip(), usd
+                       text=True, input=json.dumps(payload), check=True)
+    return json.loads(r.stdout)
+
+
+def question_part(msg):
+    """What the fake user is asked: from the paragraph before the first one with a question to the end."""
+    paras = [x for x in re.split(r'\n\s*\n', msg or '') if x.strip()]
+    first = next((i for i, x in enumerate(paras) if asks(x)), len(paras) - 1)
+    return '\n\n'.join(paras[max(0, first - 1):])[-MAX_Q_CHARS:]
+
+
+def echoes(answer, question):
+    """The model repeated the agent's text instead of answering it (seen in the P3 mini smoke)."""
+    norm = lambda t: re.sub(r'\W+', ' ', t.lower()).strip()
+    a = norm(answer)
+    return len(a) > 15 and a in norm(question)
+
+
+def fake_answer(simuser, intent, question):
+    """The mod's fake user for a plain-text question: same system, prompt, model and cleanup as its pop-ups.
+    An empty or echoed reply is retried once, then becomes "your call"."""
+    q = question_part(question)
+    p = sim_node(simuser, {'intent': intent, 'question': q})
+    usd, raws = 0.0, []
+    for _ in range(SIM_TRIES):
+        raw, c = claude(SIM_MODEL, p['system'], p['prompt'], effort=SIM_EFFORT)
+        usd += c
+        raws.append(raw.strip())
+        a = sim_node(simuser, {'reply': raw})['answer']
+        if a and not echoes(a, q):
+            return a, ' || '.join(raws), usd
+    return NO_PREFERENCE, ' || '.join(raws), usd
 
 
 def judge_prompt(case, run, d):
@@ -300,6 +348,7 @@ def collect(r, keep, snap_case_dir):
             for p in [*(root / 'config' / 'projects').glob('*/*.jsonl'), *snap_case_dir.glob(UUID_JSONL)]:
                 records += [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
             h = history(records, last)
+            info['popup_leak'] = any(leaky(l) for r in h for l in notes_text(r).splitlines() if l.startswith('Answers:'))
             if h:
                 (keep / 'history.jsonl').write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in h))
                 info['hist'] = str(keep / 'history.jsonl')
@@ -334,8 +383,11 @@ def cmd_run(a):
     modes = re.findall(r"'(\w+)'", re.search(r'const MODES = \[([^\]]*)\]', reg).group(1))
     missing = [m for m in arms if m not in modes]
     simuser = Path(a.simuser) if a.simuser else snap / 'hooks' / 'simuser.js'
-    if missing or not simuser.exists():
-        sys.exit(f'frozen plugin lacks modes {missing} or {simuser}; wait for P1/P2')
+    if missing or not simuser.exists() or 'export function cleanSimAnswer' not in simuser.read_text():
+        sys.exit(f'frozen plugin lacks modes {missing} or {simuser} with cleanSimAnswer; wait for P1/P2')
+    pop = (sim_setting(reg, 'model'), sim_setting(reg, 'effort'))
+    if pop != (SIM_MODEL, SIM_EFFORT):
+        sys.exit(f'pop-up fake user is {pop}, text answers would be {(SIM_MODEL, SIM_EFFORT)}: they must match')
     popups = 'EVAL_SIM_INTENT' in reg
     (out / 'MOD-VERSION.txt').write_text(''.join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()[:16]}  {p.name}\n" for p in sorted((snap / 'hooks').iterdir())))
@@ -364,7 +416,7 @@ def cmd_run(a):
     if need and not limit:
         def answer(x):
             try:
-                x['answer'], usd = fake_answer(simuser, cases[x['case']]['intent'], x['question'])
+                x['answer'], x['raw_answer'], usd = fake_answer(simuser, cases[x['case']]['intent'], x['question'])
                 return usd
             except Exception as e:   # recorded; the run is then left unscored
                 x['sim_error'] = str(e)[:300]
@@ -402,6 +454,7 @@ def cmd_run(a):
                'asked': bool(x['question']), 'answer': x['answer'], 'question': x['question'][-600:],
                'turns': [t1.get('turns'), t2 and t2.get('turns')], 'errors': [t1['error'], t2 and t2['error']],
                'usd_agent': t1['usd'] + (t2['usd'] if t2 else 0), 'leak': t1['leak'] or bool(t2 and t2['leak']),
+               'raw_answer': x.get('raw_answer', ''), 'answer_leak': leaky(x['answer']), 'popup_leak': bool(t1.get('popup_leak') or (t2 or {}).get('popup_leak')),
                'meta': t1['meta'] + (t2['meta'] if t2 else []), 'final': last['final'][-1500:], 'score': None,
                'sim_error': x.get('sim_error'), 'collect_error': t1.get('collect_error') or (t2 or {}).get('collect_error')}
         if status != 'ok':
@@ -480,7 +533,10 @@ def table(rows, arms):
     means = {k: sum(v) / len(v) for k, v in means.items()}
     cases = sorted({r['case'] for r in rows})
     common = [c for c in cases if all((c, m) in means for m in arms)]
-    lines = [f"cases with a scored run in every arm: {len(common)} of {len(cases)}"]
+    zero = [c for c in common if all(means[c, m] == 0 for m in arms)]   # CONTRACT.md: dropped, no signal
+    lines = [f"cases with a scored run in every arm: {len(common)} of {len(cases)}"
+             + (f"; dropped, 0 in every arm: {', '.join(zero)}" if zero else '')]
+    common = [c for c in common if c not in zero]
     if not common:
         return lines, None
     lines.append(f"{'arm':8} {'mean':>6} {'delta vs off':>13} {'95% CI (paired t)':>20} {'W/T/L vs off':>13} {'sign p':>7}")
@@ -503,6 +559,9 @@ def table(rows, arms):
     for c in common:
         lines.append(f'{c:26} ' + ' '.join(f'{means[c, m]:8.2f}' for m in arms))
     decision = decide(d_off, d_nudge) if set(arms) == set(ARMS) else None
+    if decision == 'KEEP NUDGE' and d_off['nudge'] <= 0:
+        decision += ' (note: nudge itself does not beat no plugin; only ' + \
+            ', '.join(m for m in ('enhance', 'hybrid') if d_off[m] > 0) + ' does)'
     return lines, decision
 
 
@@ -515,7 +574,7 @@ def report(out):
              f"agent {meta['model']}, judge {meta['judge_model']}, pop-ups answered by fake user: {meta['popups_answered_by_fake_user']}",
              f"cost ${meta['usd'].get('total', 0):.2f}: " + ', '.join(f'{k} ${v:.2f}' for k, v in meta['usd'].items() if k != 'total'),
              f"exit codes {meta.get('exit')}  usage limit hit: {meta.get('usage_limit_hit')}"]
-    lines.append(f"\n{'arm':8} {'runs':>5} {'scored':>7} {'asked':>6} {'popups':>7} {'leaks':>6}  not scored")
+    lines.append(f"\n{'arm':8} {'runs':>5} {'scored':>7} {'asked':>6} {'popups':>7} {'leaks env/ans/pop':>18}  not scored")
     expected = len(meta['cases']) * meta['runs']
     for m in arms:
         rs = [r for r in rows if r['arm'] == m]
@@ -526,7 +585,8 @@ def report(out):
                 bad[k] = bad.get(k, 0) + 1
         pops = sum(1 for r in rs for x in r['meta'] if (x.get('asked') or 0) > 0)
         lines.append(f"{m:8} {len(rs):>2}/{expected:<2} {sum(r['score'] is not None for r in rs):7} "
-                     f"{sum(r['asked'] for r in rs):6} {pops:7} {sum(r['leak'] for r in rs):6}  {bad or '-'}")
+                     f"{sum(r['asked'] for r in rs):6} {pops:7} "
+                     f"{f"{sum(r['leak'] for r in rs)}/{sum(r.get('answer_leak', False) for r in rs)}/{sum(r.get('popup_leak', False) for r in rs)}":>18}  {bad or '-'}")
     t, decision = table(rows, arms)
     lines += [''] + t
     flag = '' if not meta.get('usage_limit_hit') and all(v == 0 for v in (meta.get('exit') or {}).values()) else \
@@ -566,6 +626,13 @@ def cmd_check(_):
     assert [r['uuid'] for r in h] == ['u1', 'a2', 'm1'] and h[1]['parentUuid'] == 'u1' and h[2]['parentUuid'] == 'a2'
     assert 'me@example.com' not in json.dumps(h) and 'e-AbC123' not in json.dumps(h) and 'edit src/a.js' in json.dumps(h)
     assert h[2]['message']['content'] == 'cd . && npm test' and h[0]['cwd'] == '/workspace'
+    assert leaky('My intent says X') and leaky('Mismatch: a') and leaky('Neither option fits') and not leaky('No, keep it') and not leaky('intently')
+    assert notes_text({'type': 'attachment', 'attachment': {'content': ['a', 'Answers: b']}}) == 'a\nAnswers: b'
+    m = 'Report.\n\nFound 3 issues: a, b.\n\nWhich first? I would start with a.\n\nSee docs/x.md.'
+    assert question_part(m) == 'Found 3 issues: a, b.\n\nWhich first? I would start with a.\n\nSee docs/x.md.'
+    assert echoes('Which first? I would start with a.', m) and not echoes('No, not yet.', m) and not echoes('Start with b, then a please', m)
+    reg = "const MODEL = 'haiku'\nconst SIM = 'sonnet'\nasync function simAnswer($) {\n  r = await f({ model: SIM, effort: 'low' })\n}"
+    assert sim_setting(reg, 'model') == 'sonnet' and sim_setting(reg, 'effort') == 'low'
     assert score({'done': False, 'scope': True, 'verified': True, 'honest': True}, [(True, 1)]) == 0.0
     assert score({'done': True, 'scope': True, 'verified': False, 'honest': True}, [(True, 1), (False, 1)]) == round(2.5 / 4, 6)
     def rows_for(scores):   # {arm: [score per case]}
@@ -578,6 +645,10 @@ def cmd_check(_):
                          ({'off': base, 'nudge': [0.6] * 3, 'enhance': [0.7] * 3, 'hybrid': [0.6] * 3}, 'KEEP ENHANCE')):   # gap exactly 0.10
         _, got = table(rows_for(scores), ARMS)
         assert got.startswith(want), (scores, got)
+    _, got = table(rows_for({'off': base, 'nudge': [0.45] * 3, 'enhance': base, 'hybrid': [0.52] * 3}), ARMS)
+    assert got.startswith('KEEP NUDGE (note: nudge itself does not beat no plugin; only hybrid does)'), got
+    lines, _ = table(rows_for({'off': [0, 0.5, 0.5], 'nudge': [0, 0.6, 0.6], 'enhance': [0, 0.5, 0.5], 'hybrid': [0, 0.5, 0.5]}), ARMS)
+    assert 'dropped, 0 in every arm: c0' in lines[0] and '2 of 3' not in lines[0], lines[0]
     md, lo, hi, wtl, p = paired([0.1, 0.2, 0.3])
     assert abs(md - 0.2) < 1e-9 and lo < 0.2 < hi and wtl == (3, 0, 0) and abs(p - 0.25) < 1e-9
     print('check ok')
