@@ -27,24 +27,50 @@ const HISTORY_MESSAGES = 100 // tool calls and results are rows too; read past o
 const META_ROWS = 50 // metadata rows kept per session
 // ponytail: the store is one 4 MiB JSON file shared by every session; keep the newest 100 sessions' keys.
 const META_SESSIONS = 100
+// Verbose mode: one flag in the shared store, so /wingman-verbose turns it on or off in every session at once.
+const VERBOSE_COMMAND = 'wingman-verbose'
+const VERBOSE_KEY = 'enhancer:verbose'
 
 export function register(on) {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: VERBOSE_COMMAND,
+      description: 'Show or hide the exact note Wingman adds to each prompt',
+      argumentHint: '[on|off]',
+    })
+    return next(e)
+  })
+
+  on('command.run', { command: VERBOSE_COMMAND }, async ($, e) => {
+    const arg = e.args.trim().toLowerCase()
+    if (arg && arg !== 'on' && arg !== 'off') return { text: `Usage: /${VERBOSE_COMMAND} [on|off] (no argument flips it)` }
+    const verbose = arg ? arg === 'on' : !(await isVerbose($))
+    await $.store.set(VERBOSE_KEY, verbose)
+    return {
+      text: verbose
+        ? `Wingman verbose is on: each prompt shows the exact note added to it (you see it, Claude doesn't). /${VERBOSE_COMMAND} off hides it.`
+        : 'Wingman verbose is off.',
+    }
+  })
+
   on('prompt.submit', async ($, e, next) => {
     const t0 = Date.now()
     const forced = await forcedMode($)
     const mode = forced ?? (await everydayMode($))
     if (mode === 'off') return next(e)
+    const verbose = await isVerbose($)
 
     const skip = gate(e) ?? (await sessionSkip($, e, forced))
     if (skip) {
       $.ui.log(`enhancer: skip (${skip})`, { to: 'debug' })
+      if (verbose) $.ui.log(`added nothing (skip: ${skip})`)
       await writeMeta($, metaRow(mode, t0, { skip_reason: skip }))
       return next(skip === 'bypass' ? { ...e, text: stripBypass(e.text) } : e)
     }
 
     const context = e.context ?? []
     if (mode === 'nudge') {
-      $.ui.log('nudge')
+      say($, verbose, 'nudge', [NUDGE])
       await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length }))
       return next({ ...e, context: [...context, NUDGE] })
     }
@@ -56,13 +82,13 @@ export function register(on) {
       if (p.action === 'ask' && buildNotes({}, [], p.questions).length > MAX_NOTES_CHARS) p = { skip: 'too-long' }
       const questions = p.action === 'ask' ? p.questions : []
       if (!questions.length) {
-        $.ui.log('nudge')
+        say($, verbose, 'nudge', [NUDGE])
         await writeMeta($, metaRow(mode, t0, { action: 'nudge', notes_chars: NUDGE.length, ...(p.skip && { skip_reason: p.skip }) }))
         return next({ ...e, context: [...context, NUDGE] })
       }
       const { answers, unanswered, asked } = await askAll($, e, questions, forced)
       const notes = buildNotes({}, answers, unanswered)
-      $.ui.log(asked ? `nudge · asks ${asked}` : 'nudge')
+      say($, verbose, asked ? `nudge · asks ${asked}` : 'nudge', [NUDGE, notes])
       await writeMeta($, metaRow(mode, t0, { action: 'ask', notes_chars: NUDGE.length + notes.length, asked, answered: answers.length }))
       return next({ ...e, context: [...context, NUDGE, notes] })
     }
@@ -73,13 +99,14 @@ export function register(on) {
     if (!p.skip && p.action !== 'pass' && buildNotes(p, [], questions).length > MAX_NOTES_CHARS) p = { skip: 'too-long' }
     if (p.skip || p.action === 'pass') {
       $.ui.log(`enhancer: ${p.skip ?? 'pass'}`, { to: 'debug' })
+      if (verbose) $.ui.log(`added nothing (${p.skip ?? 'pass'})`)
       await writeMeta($, metaRow(mode, t0, p.skip ? { skip_reason: p.skip } : { action: 'pass' }))
       return next(e)
     }
 
     const { answers, unanswered, asked } = await askAll($, e, questions, forced)
     const notes = buildNotes(p, answers, unanswered)
-    $.ui.log(summaryLine(notes, asked))
+    say($, verbose, summaryLine(notes, asked), [notes])
     await writeMeta($, metaRow(mode, t0, { action: p.action, notes_chars: notes.length, asked, answered: answers.length }))
     return next({ ...e, context: [...context, notes] })
   })
@@ -155,6 +182,20 @@ async function simAnswer($, intent, q) {
     return r.isAnswered ? cleanSimAnswer(r.text, q.options) : ''
   } catch {
     return ''
+  }
+}
+
+// The visible summary line ($.ui.log: a dim transcript row the model never reads); verbose adds exactly what was injected.
+function say($, verbose, summary, added) {
+  $.ui.log(verbose ? [summary, ...added].join('\n') : summary)
+}
+
+// Best effort: an unreadable store means verbose is off, never a lost note.
+async function isVerbose($) {
+  try {
+    return (await $.store.get(VERBOSE_KEY)) === true
+  } catch {
+    return false
   }
 }
 

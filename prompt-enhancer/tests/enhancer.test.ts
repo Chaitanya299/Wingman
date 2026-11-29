@@ -522,3 +522,58 @@ test('model input: <= 3,000 chars, last text turns only, draft wrapped, redacted
   expect(e.systemBlocks[0].cache).toBe(true)
   expect(seen.submitted.text).toBe(draft)
 })
+
+// Verbose mode (/wingman-verbose): the visible line carries exactly what was injected; the model's input is unchanged.
+const verboseOn = () => new Map<string, unknown>([['enhancer:verbose', true]])
+
+test('verbose off: nudge shows only the summary line', async ($, on) => {
+  const seen = setup(on, { rawEnv: {} })
+  await submit($, 'make it faster')
+  expect(shown(seen)).toEqual(['nudge'])
+})
+
+test('verbose on: nudge shows the exact note, context unchanged', async ($, on) => {
+  const seen = setup(on, { rawEnv: {}, store: verboseOn() })
+  await submit($, 'make it faster')
+  expect(seen.submitted.context).toEqual([NUDGE])
+  expect(shown(seen)).toEqual([`nudge\n${NUDGE}`])
+})
+
+test('verbose on: enhance shows the notes it injected', async ($, on) => {
+  const seen = setup(on, { store: verboseOn() })
+  await submit($, 'same for reports')
+  const notes = seen.submitted.context.at(-1)
+  expect(notes).toContain('Goal: Add the same CSV export')
+  expect(shown(seen)).toEqual([`goal · done-when · 3 assumed · asks 0\n${notes}`])
+})
+
+test('verbose on: a skipped prompt says nothing was added', async ($, on) => {
+  const seen = setup(on, { rawEnv: {}, store: verboseOn() })
+  await submit($, 'yes')
+  expect(seen.submitted.context ?? []).toEqual([])
+  expect(shown(seen)).toEqual(['added nothing (skip: ack)'])
+})
+
+test('/wingman-verbose: on, off, flip, and a bad argument', async ($, on) => {
+  const seen = setup(on)
+  const run = (args: string) => $.command.run({ command: 'wingman-verbose', args })
+  expect((await run('on')).text).toContain('verbose is on')
+  expect(seen.store.get('enhancer:verbose')).toBe(true)
+  expect((await run('')).text).toBe('Wingman verbose is off.')
+  expect(seen.store.get('enhancer:verbose')).toBe(false)
+  expect((await run('loud')).text).toContain('Usage')
+  expect(seen.store.get('enhancer:verbose')).toBe(false)
+  await run('OFF')
+  expect(seen.store.get('enhancer:verbose')).toBe(false)
+})
+
+test('session start registers /wingman-verbose', async ($, on) => {
+  const registered: any[] = []
+  on('command.register', ($, e) => {
+    registered.push(e)
+    return { value: { command: e.name } }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  expect(registered).toMatchObject([{ name: 'wingman-verbose', argumentHint: '[on|off]' }])
+})
