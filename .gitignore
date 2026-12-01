@@ -1,2 +1,7 @@
 tools/judge/runs/
 __pycache__/
+# local tool state (ruflo / claude-flow / context-mode), never committed
+.claude-flow/
+.swarm/
+.context/
+.claude/settings.local.json
