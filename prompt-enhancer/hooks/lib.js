@@ -11,20 +11,25 @@ const ACK_WORDS = new Set('yes yeah yep yup y ok okay k sure go ahead on continu
 const OPTION_RE = /^(option\s*)?\(?[a-d1-9]\)?[.)]?$/i
 // ponytail: harness tags are lowercase and hyphenated (<task-notification>, <system-reminder>), so
 // "<UserCard> shows the wrong avatar" still reaches the model. Widen if a machine tag without a hyphen shows up.
-const TAG_RE = /^<\\?~?[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+[\s/>]/
+export const TAG_RE = /^<\\?~?[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+[\s/>]/
 const COMMAND_RE = /^\/[\w:.-]+(\s|$)/ // "/review x", not "/Users/me/app is broken"
 const IMAGE_RE = /\[Image #\d+\]/
 // The desktop app prepends host notes to the person's typed text (probe correction 1). Only leading blocks:
 // a mid-text tag is the person's own words, and <task-notification> stays a machine turn.
 // The opening tag may carry attributes, e.g. <system-reminder id="…"> on messages queued while a turn ran.
 const LEAD_REMINDERS_RE = /^(?:\s*<system-reminder(?:\s[^>]*)?>[\s\S]*?<\/system-reminder>)*\s*/
-const ANSWERED_RE = /^[-*•\s]*(?:[a-z ]+:[-*•\s]*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
+export const ANSWERED_RE = /^[-*•\s]*(?:[a-z ]+:[-*•\s]*)?(here is|here's|here are|i'd be happy|i would be happy|sure[,!]|certainly[,!]|of course)/im
 const TURNS = 3
 const MAX_QUESTIONS = 3 // shared cap, so the judge (tools/judge) sees exactly what the mod would inject
 
 /** What the person typed: the prompt without the host's leading <system-reminder> blocks. */
 export function typedText(text) {
   return String(text ?? '').replace(LEAD_REMINDERS_RE, '')
+}
+
+/** The host's leading <system-reminder> blocks (with surrounding whitespace), '' when none; a rewrite keeps them in front. */
+export function leadOf(text) {
+  return LEAD_REMINDERS_RE.exec(String(text ?? ''))[0]
 }
 
 /** The prompt with the "*" bypass removed, any leading host blocks kept as they were. */
@@ -124,12 +129,12 @@ export function summaryLine(notes, asks) {
 }
 
 // Earlier turns carry this mod's notes and other hooks' reminders as text blocks; the model needs neither.
-function stripInjected(text) {
+export function stripInjected(text) {
   return text.replace(/<(enhancer_notes|system-reminder)(?:\s[^>]*)?>[\s\S]*?<\/\1>/g, '').trim()
 }
 
 // At most n characters: head and tail around a marker.
-function clip(s, n) {
+export function clip(s, n) {
   if (s.length <= n) return s
   const mark = ' […] '
   if (n <= mark.length) return s.slice(0, Math.max(0, n))

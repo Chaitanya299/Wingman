@@ -1,5 +1,5 @@
 {
   "name": "prompt-enhancer",
-  "version": "0.1.0",
-  "description": "Adds short hidden intent notes (goal, resolved references, done check, assumptions) to rough prompts, and asks up to 3 blocking questions first"
+  "version": "0.3.0",
+  "description": "Rewrites rough prompts in one fast Haiku call (rewrite mode: resolves \"it/that\", adds a run-and-report step when you ask for results, keeps your exact words, sends your prompt as typed on any doubt), or adds hidden intent notes and questions in the other modes"
 }

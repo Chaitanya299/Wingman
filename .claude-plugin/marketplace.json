@@ -1,0 +1,13 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "promptenh-local",
+  "description": "Local marketplace for the prompt-enhancer mod built in this folder",
+  "owner": { "name": "local" },
+  "plugins": [
+    {
+      "name": "prompt-enhancer",
+      "description": "Rewrites rough prompts in one fast Haiku call (rewrite mode: resolves \"it/that\", adds a run-and-report step when you ask for results, keeps your exact words, sends your prompt as typed on any doubt), or adds hidden intent notes and questions in the other modes",
+      "source": "./prompt-enhancer"
+    }
+  ]
+}

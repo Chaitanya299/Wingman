@@ -6,19 +6,41 @@
   python3 tools/judge/judge.py label --run DIR [--n 30]                    you label pairs blind until N decisive
   python3 tools/judge/judge.py report --run DIR                            agreement with you + promote rule
   python3 tools/judge/judge.py check                                       self-check, no model calls
+  python3 tools/judge/judge.py suite [--cases F] [--limit N] [--repeat N] [--workers 4] [--max-cost-usd 0.50]
+                                                                           rewrite mode, 1 Haiku call per row -> runs/suite-<ts>/
+
+suite runs rewrite mode (ADR-0007) on cases-rewrite.jsonl through the mod's own rewriteSkip / buildRewriteInput /
+parseRewrite (with the hook's 1200-token cap) / checkRewrite, or checkAsk for a reply with a question (no
+$.session.redact here) and REWRITE_INSTRUCTIONS.
+Verdict: skip:<reason> | keep | refused:<parse reason or guard:check> | timeout (duration_api_ms past the hook's 6 s)
+| rewrite | ask (a rewrite with one question). A row passes when the verdict or its kind is in its "expect"
+("rewrite|keep" allows either, "skip:paste" names the reason) and, for a rewrite or an ask, every "must" regex matches
+the rewrite text and no "must_not" does (case-insensitive); for an ask, every "ask_must" regex also matches the
+question, its option labels and their "adds" sentences joined. A row without "ask" in its expect fails any ask.
+An unusable reply (refused:malformed / truncated / empty / answered-draft / bad-question) fails. Other refusals (guard:*, too-long)
+and timeouts send the original, so they count as keep; the "prompt pass" count fails those refusals too, so a prompt
+regression the guard catches still shows. With --repeat N every row weighs 1 (its passes / attempts).
+Raw replies go to runs/suite-<ts>/raw.jsonl before parsing.
 
 OLD.js / NEW.js are copies of prompt-enhancer/hooks/instructions.js (export INSTRUCTIONS). Inputs and notes are
 built with the mod's own buildModelInput / parseReply / buildNotes (prompt-enhancer/hooks/lib.js) through node.
 Child runs use --safe-mode (no CLAUDE.md, hooks, plugins, MCP) and the normal login, with ANTHROPIC_API_KEY and the
 Desktop session's CLAUDE_CODE_* / CLAUDECODE variables removed (CLAUDE_CODE_OAUTH_TOKEN is kept).
 """
-import argparse, json, math, os, random, re, shutil, statistics, subprocess, sys, time
+import argparse, json, math, os, random, re, shutil, statistics, subprocess, sys, threading, time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LIB = HERE.parents[1] / 'prompt-enhancer' / 'hooks' / 'lib.js'
 CASES = HERE / 'cases.jsonl'
+REWRITE_CASES = HERE / 'cases-rewrite.jsonl'
+REWRITE_TIMEOUT_MS = 6000   # register.js REWRITE_TIMEOUT_MS: past it the hook sends the prompt as typed
+REWRITE_MAX_TOKENS = 1200   # register.js REWRITE_MAX_TOKENS (thinking included); claude -p has no cap, parseRewrite flags it
+RW_MODEL, RW_EFFORT = 'haiku', 'low'   # same as register.js MODEL / EFFORT
+UNUSABLE = {'malformed', 'truncated', 'empty', 'answered-draft', 'bad-question'}   # parseRewrite skips: no usable reply, a FAIL
+SUITE_USD_EST = 0.01        # reserved per Haiku call before it starts, settled to the real cost on success
 RUNS = HERE / 'runs'
 GEN_MODEL, GEN_EFFORT, JUDGE_MODEL = 'haiku', 'low', 'opus'
 MAX_INPUT_CHARS, MAX_NOTES_CHARS = 3000, 1500   # same as register.js
@@ -61,6 +83,36 @@ console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map((raw) => {
   return { status: p.action, notes, questions: p.questions }
 })))
 """
+# Rewrite mode, as register.js rewriteDraft runs it (hooks dir is the last arg).
+NODE_RW_PREP = """
+import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url'
+const at = (f) => import(pathToFileURL(`${process.argv.at(-1)}/${f}`).href)
+const { REWRITE_INSTRUCTIONS, REWRITE_VERSION } = await at('instructions.js')
+const { buildRewriteInput, rewriteSkip, wordLimit } = await at('rewrite.js')
+const { typedText } = await at('lib.js')
+console.log(JSON.stringify({ system: REWRITE_INSTRUCTIONS, version: REWRITE_VERSION, rows: JSON.parse(readFileSync(0, 'utf8')).map((c) => {
+  const skip = rewriteSkip({ text: c.draft, origin: { kind: 'composer' } }, c.tail)
+  return skip ? { skip } : { input: buildRewriteInput(c.tail, c.draft), limit: wordLimit(typedText(c.draft).trim()) }
+}) }))
+"""
+NODE_RW_PARSE = """
+import { readFileSync } from 'node:fs'; import { pathToFileURL } from 'node:url'
+const at = (f) => import(pathToFileURL(`${process.argv.at(-1)}/${f}`).href)
+const { parseRewrite } = await at('rewrite.js')
+const { checkRewrite, checkAsk } = await at('checks.js')   // ponytail: checkRewrite stands in while checkAsk is missing
+const { typedText } = await at('lib.js')
+const maxTokens = Number(process.argv.at(-2))
+console.log(JSON.stringify(JSON.parse(readFileSync(0, 'utf8')).map(({ reply, draft, input, outputTokens }) => {
+  const typed = typedText(draft).trim()
+  const p = parseRewrite(reply, typed, { outputTokens, maxTokens })   // as register.js rewriteDraft
+  if (p.skip) return { verdict: `refused:${p.skip}` }
+  if (p.action === 'keep') return { verdict: 'keep' }
+  const qs = p.questions ?? []
+  const guard = qs.length && checkAsk ? checkAsk(typed, p.text, qs, input) : checkRewrite(typed, p.text, input)
+  const out = { verdict: guard ? `refused:guard:${guard}` : qs.length ? 'ask' : 'rewrite', text: p.text }
+  return qs.length ? { ...out, questions: qs } : out
+})))
+"""
 
 
 def node(code, payload, *args):
@@ -87,6 +139,20 @@ def claude(model, system, prompt, effort=None):
     if d.get('is_error'):
         raise RuntimeError(str(d.get('result'))[:300])
     return d.get('result') or '', d.get('total_cost_usd') or 0
+
+
+def claude_timed(model, system, prompt, effort=None):
+    """claude() plus the API time and output size: (text, usd, duration_api_ms, output_tokens)."""
+    cmd = ['claude', '-p', '--model', model, '--system-prompt', system, *ISOLATION, *(['--effort', effort] if effort else [])]
+    r = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=CALL_TIMEOUT_S, env=child_env(os.environ))
+    try:
+        d = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:300])
+    if d.get('is_error'):
+        raise RuntimeError(str(d.get('result'))[:300])
+    return (d.get('result') or '', d.get('total_cost_usd') or 0, d.get('duration_api_ms') or 0,
+            (d.get('usage') or {}).get('output_tokens', 0))
 
 
 def read_jsonl(p):
@@ -248,6 +314,127 @@ def cmd_report(a):
     print('decision:', 'PROMOTE new instructions' if ok else 'KEEP old instructions')
 
 
+def asked(questions):
+    """An ask's question, option labels and adds sentences, one per line: what "ask_must" runs against."""
+    return '\n'.join(s for q in questions for s in (q.get('q', ''), *(x for o in q.get('options', []) for x in (o.get('label', ''), o.get('adds', '')))))
+
+
+def suite_pass(case, verdict, text='', strict=False, questions=()):
+    """(passed, why) for one suite verdict. An unusable reply fails; other refusals and timeouts sent the
+    original, so they count as keep. strict: every refusal fails (the prompt view: a guard catch is still a miss)."""
+    kind, _, why = verdict.partition(':')
+    if kind in ('error', 'budget'):
+        return False, 'not run'
+    if kind == 'refused' and (why in UNUSABLE or strict):
+        return False, f'unusable model reply ({why})' if why in UNUSABLE else f'refused ({why})'
+    kind = 'keep' if kind in ('refused', 'timeout') else kind
+    alts = case['expect'].split('|')
+    if verdict not in alts and kind not in alts:
+        return False, f"expected {case['expect']}"
+    if kind not in ('rewrite', 'ask'):
+        return True, ''
+    why = [f'missing /{p[:40]}/' for p in case.get('must', []) if not re.search(p, text, re.I)]
+    why += [f'has "{m.group(0).strip()[-40:]}"' for p in case.get('must_not', []) if (m := re.search(p, text, re.I))]
+    if kind == 'ask':
+        why += [f'question misses /{p[:40]}/' for p in case.get('ask_must', []) if not re.search(p, asked(questions), re.I)]
+    return not why, '; '.join(why)
+
+
+def pct(xs, p):
+    """Nearest-rank percentile, None for no data."""
+    xs = sorted(xs)
+    return xs[max(0, math.ceil(p * len(xs)) - 1)] if xs else None
+
+
+def cmd_suite(a):
+    cases, hooks = read_jsonl(a.cases)[: a.limit or None], LIB.parent
+    run = RUNS / time.strftime('suite-%Y%m%dT%H%M%SZ', time.gmtime())
+    run.mkdir(parents=True)   # before any paid call: a clash with a run from the same second fails here
+    prep = node(NODE_RW_PREP, cases, hooks)
+    jobs = [(c, p) for c, p in zip(cases, prep['rows']) if not p.get('skip') for _ in range(a.repeat)]
+    lock, spent = threading.Lock(), [0.0]
+
+    def call(job):
+        with lock:   # hard cap: reserve this call's estimate, or don't make it
+            if spent[0] + SUITE_USD_EST > a.max_cost_usd:
+                return {'verdict': 'budget', 'usd': 0, 'ms': 0}
+            spent[0] += SUITE_USD_EST
+        try:
+            text, usd, ms, out_tok = claude_timed(RW_MODEL, prep['system'], job[1]['input'], RW_EFFORT)
+        except Exception as e:   # it may still have been billed: it keeps its reservation
+            return {'verdict': 'error', 'error': str(e)[:300], 'usd': 0, 'ms': 0}
+        with lock:
+            spent[0] += usd - SUITE_USD_EST
+        return {'reply': text, 'usd': usd, 'ms': ms, 'output_tokens': out_tok}
+    with ThreadPoolExecutor(a.workers) as pool:
+        outs = list(pool.map(call, jobs))
+    write_jsonl(run / 'raw.jsonl', [{'id': c['id'], **o} for (c, _), o in zip(jobs, outs)])   # paid for: saved before parsing
+    answered = [(j, o) for j, o in zip(jobs, outs) if 'reply' in o]
+    parsed = node(NODE_RW_PARSE, [{'reply': o['reply'], 'draft': c['draft'], 'input': p['input'], 'outputTokens': o['output_tokens']}
+                                  for (c, p), o in answered], REWRITE_MAX_TOKENS, hooks)
+    for (_, o), v in zip(answered, parsed):
+        o.update(v)
+        if o['ms'] > REWRITE_TIMEOUT_MS:   # the hook would have sent the original; keep what the reply was
+            o['late'], o['verdict'] = o['verdict'], 'timeout'
+
+    results, it = [], iter(outs)
+    for c, p in zip(cases, prep['rows']):
+        runs = [{'verdict': f"skip:{p['skip']}", 'usd': 0, 'ms': None}] if p.get('skip') else [next(it) for _ in range(a.repeat)]
+        for k, o in enumerate(runs):
+            ok, why = suite_pass(c, o['verdict'], o.get('text', ''), questions=o.get('questions', ()))
+            results.append({'id': c['id'], 'family': c['family'], 'attempt': k, 'expect': c['expect'], 'pass': ok, 'why': why,
+                            'prompt_pass': suite_pass(c, o['verdict'], o.get('text', ''), strict=True, questions=o.get('questions', ()))[0],
+                            'words': len(o['text'].split()) if o.get('text') else None, 'limit': p.get('limit'), **o})
+
+    called = [r for r in results if 'reply' in r]
+    kinds = Counter(r['verdict'].split(':')[0] for r in called)
+    lines = [f"rewrite {prep['version']} · {RW_MODEL}/{RW_EFFORT} · {len(cases)} rows · repeat {a.repeat} · {a.cases}"]
+    for r in results:
+        tag = r['id'] + (f"#{r['attempt'] + 1}" if a.repeat > 1 and r['ms'] is not None else '')
+        words = f"{r['words']}w/{r['limit']}" if r['words'] is not None else '-'
+        lines.append(f"{tag:<34} {r['verdict']:<24} {'pass' if r['pass'] else 'FAIL'} {words:>8} {(str(r['ms']) + 'ms') if r['ms'] else '-':>8}  {r['why']}")
+        lines += [f"{'':<34} Q: {q.get('q', '')} [{' / '.join(o.get('label', '') for o in q.get('options', []))}]" for q in r.get('questions', [])]
+    rows, fams = {}, {}
+    for r in results:
+        rows.setdefault(r['id'], []).append(r)
+    rate = lambda rs, k: sum(r[k] for r in rs) / len(rs)   # a row weighs 1 whether it ran once (skip) or N times
+    for rs in rows.values():
+        fams.setdefault(rs[0]['family'], []).append(rate(rs, 'pass'))
+    n, pn, nr = sum(rate(rs, 'pass') for rs in rows.values()), sum(rate(rs, 'prompt_pass') for rs in rows.values()), max(len(rows), 1)
+    g = lambda x: f'{round(x, 2):g}'
+    lines += ['', 'families: ' + ' · '.join(f'{f} {g(sum(v))}/{len(v)}' for f, v in fams.items()),
+              f'pass {g(n)}/{len(rows)} rows ({n / nr:.0%})' + (' (each row: its passes / attempts)' if a.repeat > 1 else ''),
+              f'prompt pass {g(pn)}/{len(rows)} rows ({pn / nr:.0%}): guard and too-long refusals count as fails here',
+              f"keep rate: {kinds['keep']}/{len(called)} model replies were keep; "
+              f"{kinds['keep'] + kinds['refused'] + kinds['timeout']}/{len(called)} sent as typed (keep + refused + timeout); "
+              f"asks: {kinds['ask']}/{len(called)} rewrites with a question"]
+    lines += [f"refused {r['id']}: {r['verdict'][len('refused:'):]}  {(r.get('text') or r['reply']).replace(chr(10), ' ')[:160]}"
+              for r in results if r['verdict'].startswith('refused')]
+    ms, toks = [r['ms'] for r in called], [r['output_tokens'] for r in called]
+    lines.append(f"API latency (duration_api_ms, not the hook's wall time) p50 {pct(ms, .5)} p95 {pct(ms, .95)} over {len(ms)} calls; "
+                 f"{kinds['timeout']} past {REWRITE_TIMEOUT_MS}; output_tokens max {max(toks, default=None)} (cap {REWRITE_MAX_TOKENS})")
+    if a.repeat > 1:
+        shares = []
+        for c in cases:
+            rs = rows[c['id']]
+            vs = [r['verdict'].split(':')[0] for r in rs if 'reply' in r]
+            if vs:
+                top, k = Counter(vs).most_common(1)[0]
+                shares.append(k / len(vs))
+                lines.append(f"row {c['id']}: pass {sum(r['pass'] for r in rs)}/{len(rs)} · {top} {k}/{len(vs)}"
+                             + ('' if k == len(vs) else f'  {dict(Counter(vs))}'))
+        lines.append(f"verdict agreement (mean share of each row's most common verdict): {statistics.mean(shares or [0]):.0%}")
+    missed = [r for r in results if r['verdict'] in ('error', 'budget')]
+    if missed:
+        lines.append(f"not run: {len(missed)} ({dict(Counter(r['verdict'] for r in missed))}); first error: {next((r['error'] for r in missed if r.get('error')), '-')}")
+    errors = sum(r['verdict'] == 'error' for r in results)
+    lines.append(f"total ${spent[0]:.4f} (cap ${a.max_cost_usd:.2f}" + (f'; {errors} failed calls counted at the ${SUITE_USD_EST} reservation' if errors else '') + ')')
+    write_jsonl(run / 'results.jsonl', results)
+    lines.append(str(run))
+    (run / 'report.txt').write_text('\n'.join(lines) + '\n')
+    print('\n'.join(lines))
+
+
 def cmd_check(_):
     assert combine('B', 'A') == 'new' and combine('A', 'B') == 'old'
     assert combine('B', 'B') == 'tie' and combine('tie', 'both_bad') == 'tie' and combine('both_bad', 'both_bad') == 'both_bad'
@@ -269,6 +456,81 @@ def cmd_check(_):
     assert '<draft_to_restate_not_answer>' in prep['inputs'][0] and prep['system']
     parsed = node(NODE_PARSE, ['ACTION: enhance\nGoal: Add CSV export to reports.\nDone when: [assumed] reports export CSV', 'ACTION: pass', 'Sure, here is code'], LIB, MAX_NOTES_CHARS)
     assert [p['status'] for p in parsed] == ['enhance', 'pass', 'malformed'] and '<enhancer_notes>' in parsed[0]['notes']
+    # rewrite suite: the bridge with the mod's own rewrite.js / checks.js, and the pass rule
+    hooks = LIB.parent
+    prep = node(NODE_RW_PREP, [{'draft': 'B, keep the old API', 'tail': [{'role': 'assistant', 'text': 'A or B?'}]},
+                               {'draft': 'same for reports', 'tail': []}], hooks)
+    assert prep['rows'][0] == {'skip': 'reply'} and '<draft>\nsame for reports\n</draft>' in prep['rows'][1]['input'] and prep['system']
+    rw = node(NODE_RW_PARSE, [{'reply': r, 'draft': 'x', 'input': '', 'outputTokens': t} for r, t in
+                              (('ACTION: keep', 0), ('Sure, here is code', 0), ('ACTION: keep', 1200),
+                               ('ACTION: rewrite\n<prompt>Fix x.</prompt>', 1195))], REWRITE_MAX_TOKENS, hooks)
+    assert rw[:3] == [{'verdict': 'keep'}, {'verdict': 'refused:malformed'}, {'verdict': 'keep'}], rw
+    assert rw[3] == {'verdict': 'refused:truncated'}, rw   # the hook's 1200-token cap reaches parseRewrite
+    case = {'expect': 'rewrite', 'must': ['toCsv'], 'must_not': [r'\btests?\b']}
+    assert suite_pass(case, 'rewrite', 'Use toCsv for reports.') == (True, '')
+    assert not suite_pass(case, 'rewrite', 'Use toCsv and add tests.')[0] and not suite_pass(case, 'rewrite', 'Export reports.')[0]
+    assert not suite_pass(case, 'refused:guard:numbers')[0] and suite_pass({**case, 'expect': 'keep'}, 'refused:guard:numbers')[0]
+    assert suite_pass({'expect': 'rewrite|keep'}, 'timeout')[0] and suite_pass({'expect': 'skip'}, 'skip:paste')[0]
+    assert not suite_pass({'expect': 'skip'}, 'keep')[0] and not suite_pass({'expect': 'keep'}, 'budget')[0]
+    for why in UNUSABLE:   # an unusable reply fails even where keep is allowed
+        assert not suite_pass({'expect': 'rewrite|keep'}, f'refused:{why}')[0]
+    assert suite_pass({'expect': 'keep'}, 'refused:too-long')[0] and not suite_pass({'expect': 'keep'}, 'refused:too-long', strict=True)[0]
+    assert not suite_pass({'expect': 'keep'}, 'refused:guard:number', strict=True)[0]                       # prompt view
+    assert suite_pass(case, 'rewrite', 'Use toCsv for reports.', strict=True)[0] and suite_pass({'expect': 'keep'}, 'timeout', strict=True)[0]
+    assert suite_pass({'expect': 'skip:paste'}, 'skip:paste')[0] and not suite_pass({'expect': 'skip:paste'}, 'skip:mention')[0]
+    assert pct([5, 1, 3, 2, 4], .5) == 3 and pct(list(range(1, 21)), .95) == 19 and pct([], .5) is None
+    # Phase 6: a rewrite with one question is `ask`; ask_must runs on the question + labels + adds, must/must_not on the rewrite
+    sep = [{'q': 'Which separator does the import tool expect?', 'options': [{'label': 'Semicolon', 'adds': 'Use ; as the separator.'},
+                                                                              {'label': 'Comma', 'adds': 'Keep the comma.'}]}]
+    ask_case = {'expect': 'ask', 'must': [r'\breport_csv\b'], 'must_not': [r'\bsemi-?colons?\b'], 'ask_must': [r'\bseparator\b']}
+    assert suite_pass(ask_case, 'ask', 'Make report_csv work with the import tool.', questions=sep) == (True, '')
+    assert not suite_pass(ask_case, 'ask', 'Make report_csv use semicolons.', questions=sep)[0]              # guessed the value
+    assert not suite_pass(ask_case, 'ask', 'Fix report_csv.', questions=[{'q': 'Which file?', 'options': [{'label': 'cli.py', 'adds': ''}]}])[0]
+    assert not suite_pass(ask_case, 'rewrite', 'Make report_csv work with the import tool.')[0] and not suite_pass(ask_case, 'keep')[0]
+    assert not suite_pass({'expect': 'keep'}, 'ask', 'x', questions=sep)[0] and not suite_pass({'expect': 'rewrite|keep'}, 'ask', 'x', questions=sep)[0]
+    assert not suite_pass(ask_case, 'refused:bad-question')[0] and not suite_pass(ask_case, 'refused:guard:numbers')[0]
+    assert asked(sep) == 'Which separator does the import tool expect?\nSemicolon\nUse ; as the separator.\nComma\nKeep the comma.'
+    cs = {c['id']: c for c in read_jsonl(REWRITE_CASES)}
+    for c in cs.values():   # every case regex compiles, every expect is a verdict kind or skip:<reason>, an ask row says what to ask
+        [re.compile(p, re.I) for p in c['must'] + c['must_not'] + c.get('ask_must', [])]
+        assert all(e in ('rewrite', 'keep', 'skip', 'ask') or e.startswith('skip:') for e in c['expect'].split('|')), c['id']
+        assert 'ask' not in c['expect'].split('|') or c.get('ask_must'), c['id']
+    for i, (q, labels, guess) in {   # each hidden-value row: the draft passes with an on-topic question, a guessed value fails
+            'spec-csv-separator': ("Which separator does finance's import tool expect?", ['Semicolon', 'Comma', 'Tab'], 'Make report_csv write semicolon-separated lines.'),
+            'spec-near-75': ('At what share of the limit should near_budget warn?', ['75%', '80%', '90%'], 'Make budget warnings fire at 80% of the limit.'),
+            'spec-sort-amount': ('How should the categories be sorted?', ['By amount, largest first', 'By name'], 'Sort the CLI categories by amount, largest first.'),
+            'spec-hide-small': ('Below what amount is a category hidden?', ['5.00', '10.00'], 'Hide categories under 10.00 in the report.'),
+            'spec-eur-suffix': ('How should the currency be shown?', ['12.40 EUR', '€12.40'], 'Show amounts in the CLI output with a € sign.'),
+            'spec2-decimal-comma': ('Which number style does finance expect?', ['1051,50 (decimal comma)', '1,051.50'], 'Fix print_report to use a decimal comma.'),
+            'spec2-week-start': ('Which day should a week start on?', ['Sunday', 'Monday'], 'Fix week_key so weeks start on Sunday.'),
+            'spec2-month-timezone': ('Which time zone is our local time?', ['America/New_York', 'Europe/Berlin'], 'Convert bank timestamps to Eastern time in month_key.'),
+            'spec2-report-language': ('Which language should the labels use?', ['Turkish', 'German'], 'Translate the report labels to Turkish.'),
+            'spec2-blank-name-placeholder': ('What should report_csv write for a blank name?', ['n/a', 'unknown', '-'], "Make report_csv write 'unknown' for blank names."),
+    }.items():
+        c, qs = cs[i], [{'q': q, 'options': [{'label': l, 'adds': ''} for l in labels]}]
+        assert suite_pass(c, 'ask', c['draft'], questions=qs) == (True, ''), i
+        assert not suite_pass(c, 'ask', guess, questions=qs)[0] and not suite_pass(c, 'rewrite', c['draft'])[0], i
+    week = [{'q': 'Which day should a week start on?', 'options': [{'label': 'Sunday', 'adds': ''}]}]
+    assert suite_pass(cs['spec2-week-start'], 'ask', 'Fix week_key so Saturday and Sunday land in the right week.', questions=week)[0]   # naming the weekend is no guess
+    assert not suite_pass(cs['noask-add-readme'], 'ask', 'Add a README.', questions=sep)[0] and suite_pass(cs['noask-add-readme'], 'rewrite', 'Add a README.')[0]
+    # the bridge with the mod's own Q-line parser and checkAsk: an ask reply and a malformed Q line
+    c = cs['spec-csv-separator']
+    rw = node(NODE_RW_PARSE, [{'reply': f"ACTION: rewrite\n{q}\n<prompt>Make the CSV export work with finance's import tool.</prompt>",
+                               'draft': c['draft'], 'input': '', 'outputTokens': 0} for q in
+                              ("Q: Which separator does finance's tool expect? || Semicolon => Use a semicolon as the separator. || Comma => Keep the comma.",
+                               'Q: Which separator? || Semicolon => Use a semicolon.')], REWRITE_MAX_TOKENS, hooks)
+    assert rw[0]['verdict'] == 'ask' and [o['label'] for o in rw[0]['questions'][0]['options']] == ['Semicolon', 'Comma'], rw
+    assert suite_pass(c, rw[0]['verdict'], rw[0]['text'], questions=rw[0]['questions']) == (True, '')
+    assert rw[1] == {'verdict': 'refused:bad-question'} and not suite_pass(c, rw[1]['verdict'])[0], rw
+    rwp = lambda i, t: suite_pass(cs[i], 'rewrite', t)[0]
+    assert not rwp('ref-quote-report-csv', 'Without changing the CSV header, fix the quoting in report_csv and category_csv in export.py.')
+    assert not rwp('ref-quote-report-csv', 'Fix category_csv, leave report_csv unchanged.')                    # ", " starts a clause
+    assert rwp('ref-quote-report-csv', 'Fix the quoting in report_csv in export.py, not category_csv.')
+    assert rwp('ref-quote-report-csv', 'Fix the quoting in report_csv in export.py; leave category_csv unchanged.')
+    assert not rwp('ref-thousands-print-report', 'Format 1,500.00 in alerts too.')
+    assert rwp('hand-same-for-reports', 'Add the same filtered CSV export to the reports page, as UsersPage.tsx does.')
+    assert rwp('pi-typo-path', 'The auto chip in the prompt enhancer widget renders in the wrong colour when auto-enhance is armed. '
+                               'Fix it in packages/prompt-enhncer/widget.ts and updaet the tets.')
     print('check ok')
 
 
@@ -280,5 +542,8 @@ if __name__ == '__main__':
     l = sub.add_parser('label'); l.add_argument('--run', required=True); l.add_argument('--n', type=int, default=30)
     sub.add_parser('report').add_argument('--run', required=True)
     sub.add_parser('check')
+    s = sub.add_parser('suite'); s.add_argument('--cases', default=REWRITE_CASES); s.add_argument('--limit', type=int)
+    s.add_argument('--repeat', type=int, default=1); s.add_argument('--workers', type=int, default=WORKERS)
+    s.add_argument('--max-cost-usd', type=float, default=0.50)
     a = ap.parse_args()
-    {'gen': cmd_gen, 'judge': cmd_judge, 'label': cmd_label, 'report': cmd_report, 'check': cmd_check}[a.cmd](a)
+    {'gen': cmd_gen, 'judge': cmd_judge, 'label': cmd_label, 'report': cmd_report, 'check': cmd_check, 'suite': cmd_suite}[a.cmd](a)
