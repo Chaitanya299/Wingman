@@ -17,7 +17,7 @@ flowchart TD
 
 ## Done
 - Plan researched, fact-checked and reviewed by Codex (2026-11-28): `docs/prompt-enhancer-plan.md`, mirrored in the Claude Doc "Prompt Enhancer for Claude Code – Plan".
-- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) has `main` through `7f9ab81` (pushed 2026-11-29 after a personal-data scan; the one home path found was rewritten out of the unpushed commits first). Local `main` is at `705d81b` (sprint 3 merged 2026-12-03), not pushed.
+- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) has `main` (first pushed 2026-11-29 after a personal-data scan; the one home path found was rewritten out of the unpushed commits first). Sprint 3 pushed 2026-12-03 after a clean scan; the merged `sprint3-ask-only` branch is deleted.
 - Phase 0: `~/.claude/settings.json` backed up (`settings.json.bak-2026-11-28-prompt-enhancer`); every ruflo hook timeout converted from milliseconds to seconds (longest now 30 s); the iTerm hook has a 5 s timeout; the 3-line preference is in `~/.claude/CLAUDE.md`.
 - Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer` in the terminal and Desktop, `bridge` for Remote Control) from everything else; `sdk` is never a person (`-p`, or a Desktop host message); `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s. Owner checklist done: `$.ui.ask` works inside `prompt.submit` in an interactive terminal (answer after 14.7 s, Esc rejects); cron firings are `scheduled-trigger` with `isMeta`; `!` and `/cost` never fire it.
 - Phase 2 enhancer v1 (Stream B): `prompt-enhancer/`, instructions v002, `claude plugin validate` passes. Live `-p` check: notes reach Claude as context, the hook adds 0.85–1.86 s (median 1.16 s) with the other prompt hooks on. Report: `docs/sprint/reports/enhancer.md`.
@@ -118,7 +118,6 @@ flowchart TD
 - Owner, optional since ADR-0008: label 30 judge pairs (about 15–20 min), then the report says whether Opus's verdicts can be trusted. The run judges r005's rewording, which is no longer sent, so the labels only calibrate the judge for later use:
   - `python3 tools/judge/judge.py label --run tools/judge/runs/rw-20261202T101354 --n 30`
   - `python3 tools/judge/judge.py report --run tools/judge/runs/rw-20261202T101354`
-- Owner: push `main` when ready (`origin` is at `7f9ab81`).
 - Later:
   - a shorter ask-only prompt, to cut the Haiku call's latency (most replies are now thrown away);
   - check option sentences for narrowing;
