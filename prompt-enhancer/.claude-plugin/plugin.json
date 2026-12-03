@@ -1,5 +1,5 @@
 {
   "name": "prompt-enhancer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Rewrites rough prompts in one fast Haiku call (rewrite mode: resolves \"it/that\", adds a run-and-report step when you ask for results, keeps your exact words, sends your prompt as typed on any doubt), or adds hidden intent notes and questions in the other modes"
 }

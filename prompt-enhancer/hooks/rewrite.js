@@ -69,7 +69,8 @@ const PATH_RE = /[\w.-]*\/[\w./-]+|\b[\w-]+\.(?:py|ts|tsx|js|mjs|jsx|json|md|go|
 const REPLY_START = /^(yes|yeah|yep|no|nope|ok|okay|sure|go ahead|proceed|continue|do it|option\s+\w)\b/i
 // A short draft that gives a task ("ok fix the quoting in that function") is a new request, not an answer,
 // even right after a question ("Anything else?"): it gets rewritten. Picks like "keep it for now" don't match.
-const TASK_START = /^(?:(?:ok|okay|yes|yeah|sure|alright|cool|great|thanks|now|then|so|and|also|please)[,!.]?\s+)*(?:add|fix|make|change|remove|run|create|update|rename|delete|implement|write|build|refactor|move|show|explain|test|install|migrate|convert|replace|split|merge|optimi[sz]e|debug|investigate|look|check|find|list|print|set|bump|clean|speed|handle|support|wire|hook)\b/i
+// "go ahead and fix that one" is a task too (sprint 3: it was sent as typed as a reply).
+const TASK_START = /^(?:(?:ok|okay|yes|yeah|sure|alright|cool|great|thanks|now|then|so|and|also|please|go\s+ahead(?:\s+and)?)[,!.]?\s+)*(?:add|fix|make|change|remove|run|create|update|rename|delete|implement|write|build|refactor|move|show|explain|test|install|migrate|convert|replace|split|merge|optimi[sz]e|debug|investigate|look|check|find|list|print|set|bump|clean|speed|handle|support|wire|hook)\b/i
 const ACK_EXTRA = new Set('approved agreed ship it makes sense lets lets go sounds good works for me fine all good correct right exactly yes yeah yep ok okay sure go ahead do it thanks'.split(' '))
 
 /** Did Claude's reply end on a question? A trailing code block doesn't count (sharpprompt hooks/gate.ts endsWithQuestion, MIT). */
@@ -152,12 +153,11 @@ export function parseQuestions(head) {
   return [{ q, options }]
 }
 
-/** The prompt with the picked option's sentence added; a typed answer (not one of the labels) adds "question: answer." */
-export function applyAnswer(text, question, answer) {
+/** The sentence an answer adds: the picked option's, or "question: answer." for a typed answer. */
+export function answerSentence(question, answer) {
   const a = String(answer ?? '').replace(RECOMMENDED, '').trim()
   const pick = question.options.find((o) => o.label.toLowerCase() === a.toLowerCase())
-  const add = pick ? pick.adds : `${question.q.replace(/\?\s*$/, '')}: ${a}.`
-  return `${text}\n${add}`
+  return pick ? pick.adds : `${question.q.replace(/\?\s*$/, '')}: ${a.replace(/[.!?]+$/, '')}.`
 }
 
 /** The model's reply as { action: 'keep' } | { action: 'rewrite', text } | { skip: reason }.
@@ -187,11 +187,4 @@ export function parseRewrite(reply, draft, { limit = wordLimit(draft), outputTok
   if (wordCount(text) > limit + 15) return { skip: 'too-long' }
   if (!questions.length && norm(text) === norm(typedText(draft))) return { action: 'keep' }
   return questions.length ? { action: 'rewrite', text, questions } : { action: 'rewrite', text }
-}
-
-/** The hidden block that carries the user's own words next to the rewrite; same tag as the notes, so
- *  stripInjected removes it from later conversation tails and a draft can't close it early. */
-export function originalBlock(typed) {
-  const clean = String(typed).replace(/<\/?enhancer_notes>/gi, '')
-  return `<enhancer_notes>\nThe user's exact words before their prompt-enhancer reworded the message above. Where the two differ, these words win:\n${clean}\n</enhancer_notes>`
 }

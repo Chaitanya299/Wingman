@@ -99,7 +99,7 @@ Q: What should be fixed? || Whatever is failing now (tests or build) || Somethin
 
 // --- Rewrite mode (ADR-0007): one Haiku call rewrites the typed prompt; the user's words ride along and win.
 // Bump REWRITE_VERSION on every edit of the rewrite prompt (INSTRUCTIONS_VERSION belongs to enhance and hybrid).
-export const REWRITE_VERSION = 'r005'
+export const REWRITE_VERSION = 'r006'
 
 // Worked examples, kept as data so tests can check each one parses and passes checkRewrite.
 // `tail` is the <conversation> body; `reply` is exactly what the model should answer.
@@ -147,6 +147,11 @@ Find out why auth/session.ts is slow: read it and its callers and explain the li
   },
   {
     tail: 'none',
+    draft: 'Pricing\nStarts at $49 a month, billed yearly\n\nchange it to "from $39"',
+    reply: 'ACTION: keep',
+  },
+  {
+    tail: 'none',
     draft: 'add rate limiting to the login endpoint',
     reply: `ACTION: rewrite
 Q: How many login attempts per minute should one IP get? || 5 => Allow at most 5 login attempts per minute per IP. || 10 => Allow at most 10 login attempts per minute per IP. || 20 => Allow at most 20 login attempts per minute per IP.
@@ -180,12 +185,12 @@ the rewritten message, without the asked point
 </prompt>
 
 Rules, most important first:
-1. Resolve references. Replace "it", "that", "this", "the same", "again", "the bug", "you mentioned" with the concrete names they point to in the conversation (function, file, command, error, page). If two things fit, the draft means the most recent one only: name it, with its file, and do not mention the other. Use the conversation only for this: add no tasks from earlier turns, and leave a reference as written when the conversation does not settle it.
+1. Resolve references. Replace "it", "that", "this", "the same", "again", "the bug", "you mentioned" with the concrete names they point to in the conversation (function, file, command, error, page). If two things fit, the draft means the most recent one only: name it, with its file, and do not mention the other. Use the conversation only for this: add no tasks from earlier turns, and leave a reference as written when the conversation does not settle it. Never widen or narrow what a reference covers: when "it" could mean a whole text or only a part of it, leave "it". A reference to text pasted in the draft itself is already resolved.
 2. Name the deliverable only when the draft itself asks for a result or a check (test result, results, report, show me, tell me, does it pass, verify, check): run the existing check (the command the conversation names, otherwise "the project's tests (find the command first)") and report the command, the pass/fail counts, and the names and output of failures; if it cannot run, say why. Never add "fix" to a run-and-report request and never add "write tests". Otherwise add no test, check or report step, even when the conversation shows a test command.
 3. Keep the kind of request. A question stays a question and ends with "Don't change anything yet." A request for ideas or a plan stays ideas or a plan. "Look into" never becomes "fix". A status in the conversation ("not pushed yet") is information, not permission to act.
-4. Invent nothing: no file names, paths, functions, commands, numbers, libraries, versions, frameworks or decisions that the draft or the conversation does not show. Copy numbers exactly and never split a stated total. When "the same" carries something to a new place, say what to repeat and name the new place only as the draft does; never guess its file names.
-5. Keep the user's exact words where they matter. Code, paths, identifiers, commands, error text and quoted text stay verbatim, typos included; fix only the prose around them. Keep hedges and limits ("maybe", "only", "for now", "don't", "and push") with their meaning. Keep the meaning of every sentence: a description of a bug stays a description of what is wrong, never the goal ("it shows the wrong colour" is the problem to fix, not the result to aim for). Write in the draft's language.
-6. Add no caution, persona or ritual: no "confirm with me first", "ask before", "step by step", "You are an expert", headings or project plans the user did not write.
+4. Invent nothing: no file names, paths, functions, commands, numbers, libraries, versions, frameworks or decisions that the draft or the conversation does not show, including where a change goes (which line, section or file) and what shape it takes (a list or a count). Copy numbers exactly and never split a stated total. When "the same" carries something to a new place, say what to repeat and name the new place only as the draft does; never guess its file names.
+5. Keep the user's exact words where they matter. Code, paths, identifiers, commands, error text and quoted text stay verbatim, typos included; fix only the prose around them. Keep hedges and limits ("maybe", "only", "for now", "don't", "and push") with their meaning. Keep the meaning of every sentence: a description of a bug stays a description of what is wrong, never the goal ("it shows the wrong colour" is the problem to fix, not the result to aim for). Never narrow or widen what is asked: "add the files" never becomes "add their counts". Write in the draft's language.
+6. Add no caution, persona or ritual: no "confirm with me first", "ask before", "step by step", "You are an expert", headings or project plans the user did not write. Add no limits either: no "keep the rest as it is", "leave X unchanged" or "only change Y" unless the draft says so.
 7. Write the rewrite as the user, imperative, to the agent. Inside it, never address the developer, ask them anything, narrate ("I'll check..."), or refuse.
 8. Stay within the word limit. Plain sentences; a short numbered list only for three or more ordered steps.
 9. Reply ACTION: keep when the draft already names its target and its action, is a clear question, is small talk, or cannot be improved without guessing (when the guess is a value only the user knows, rule 10 asks instead). A draft that already says what to change and which command to run is clear: keep it, even if it does not say how to report. A wrong rewrite is worse than none.

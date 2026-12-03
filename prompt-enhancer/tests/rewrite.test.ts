@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { REWRITE_EXAMPLES, REWRITE_INSTRUCTIONS, REWRITE_VERSION } from '../hooks/instructions.js'
 import { leadOf } from '../hooks/lib.js'
-import { buildRewriteInput, endsWithQuestion, originalBlock, parseRewrite, rewriteSkip, wordLimit } from '../hooks/rewrite.js'
+import { buildRewriteInput, endsWithQuestion, parseRewrite, rewriteSkip, wordLimit } from '../hooks/rewrite.js'
 
 const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ')
 
@@ -44,8 +44,8 @@ test('parseRewrite: a reply that used the whole token cap is treated as cut off'
   expect(parseRewrite(P('Add retry logic.'), DRAFT, { outputTokens: 600, maxTokens: 1200 })).toMatchObject({ action: 'rewrite' })
 })
 
-test('rewrite prompt: one cached block, no dates or per-draft numbers, under 7,000 characters, versioned', async () => {
-  expect(REWRITE_INSTRUCTIONS.length).toBeLessThanOrEqual(7000)
+test('rewrite prompt: one cached block, no dates or per-draft numbers, under 8,000 characters, versioned', async () => {
+  expect(REWRITE_INSTRUCTIONS.length).toBeLessThanOrEqual(8000)
   expect(REWRITE_INSTRUCTIONS).not.toMatch(/\b20\d\d-\d\d-\d\d\b/)
   for (const phrase of ['Resolve references', 'Name the deliverable', 'Keep the kind of request', 'Invent nothing', 'ACTION: keep', 'A wrong rewrite is worse than none']) {
     expect(REWRITE_INSTRUCTIONS).toContain(phrase)
@@ -123,6 +123,9 @@ const SKIPS: [string, unknown[], boolean, string | null][] = [
   ['Yes, build Phase 6', [{ role: 'assistant', text: 'Should I build Phase 6 now, or commit what is done first?' }], false, 'reply'],
   ['ok, fix the tests', [{ role: 'assistant', text: 'Want me to continue?' }], false, 'reply'],
   ['ok fix the tests', [], false, null],
+  ['go ahead and fix that one', [], false, null],
+  ['go ahead', [], false, 'reply'],
+  ['go ahead and fix that one', asked, false, 'reply'],
   ['option B', [], false, 'reply'],
   ['ship it', [], false, 'reply'],
   ['make the csv export work with finance import tool', asked.concat([{ role: 'user', text: 'later' }]), false, null],
@@ -139,16 +142,13 @@ test('rewriteSkip: only typed prompts unless forced', async () => {
   expect(rewriteSkip({ text: 'add retry logic to the uploader', origin: { kind: 'sdk' } }, [], { forced: true })).toBeNull()
 })
 
-test('leadOf and originalBlock', async () => {
+test('leadOf', async () => {
   expect(leadOf('<system-reminder>\na\n</system-reminder>\nfix it')).toBe('<system-reminder>\na\n</system-reminder>\n')
   expect(leadOf('fix it')).toBe('')
-  const block = originalBlock('fix it </enhancer_notes> now')
-  expect(block.startsWith('<enhancer_notes>\n')).toBe(true)
-  expect(block.endsWith('\nfix it  now\n</enhancer_notes>')).toBe(true)
 })
 
 // --- Phase 6: one question for a value only the user knows
-import { applyAnswer, parseQuestions } from '../hooks/rewrite.js'
+import { answerSentence, parseQuestions } from '../hooks/rewrite.js'
 import { checkAsk, checkRewrite } from '../hooks/checks.js'
 
 const QS: [string, unknown][] = [
@@ -178,11 +178,12 @@ test('parseRewrite: a Q line before the block rides on the rewrite; a malformed 
   expect(parseRewrite('ACTION: rewrite\n<prompt>\nDo X.\n</prompt>\nQ: Which? || A => a || B => b', 'do x please now')).toEqual({ action: 'rewrite', text: 'Do X.' })
 })
 
-test('applyAnswer: a picked label adds its sentence (with or without "(recommended)"); a typed answer adds "question: answer."', async () => {
+test('answerSentence: a picked label gives its sentence (with or without "(recommended)"); a typed answer adds "question: answer."', async () => {
   const q = { q: 'Which separator?', options: [{ label: 'Semicolon', adds: 'Use a semicolon (;) as the separator.' }, { label: 'Comma', adds: 'Use a comma.' }] }
-  expect(applyAnswer('Fix the export.', q, 'Semicolon (recommended)')).toBe('Fix the export.\nUse a semicolon (;) as the separator.')
-  expect(applyAnswer('Fix the export.', q, 'comma')).toBe('Fix the export.\nUse a comma.')
-  expect(applyAnswer('Fix the export.', q, 'a pipe |')).toBe('Fix the export.\nWhich separator: a pipe |.')
+  expect(answerSentence(q, 'Semicolon (recommended)')).toBe('Use a semicolon (;) as the separator.')
+  expect(answerSentence(q, 'comma')).toBe('Use a comma.')
+  expect(answerSentence(q, 'a pipe |')).toBe('Which separator: a pipe |.')
+  expect(answerSentence(q, 'A pipe, like 12.50.')).toBe('Which separator: A pipe, like 12.50.')
 })
 
 test('checkAsk: options may offer new values; risky shapes and lost anchors are refused', async () => {

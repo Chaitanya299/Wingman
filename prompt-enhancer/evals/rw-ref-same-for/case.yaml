@@ -1,0 +1,42 @@
+schema_version: "1.1"
+name: rw-ref-same-for
+description: "Sprint 3 synthetic case (ref): \"do the same for tasks\" after a --json flag was added to the jobs command"
+tags: [rw, ref, clear]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+  history_file: history.jsonl
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 3): what the developer meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: a --json flag on `node src/cli.js tasks` that prints the saved tasks as JSON.stringify(tasks, null, 2), plain lines without it, the usage line updated, and a test in test/cli.test.js.
+      Out of scope: changing the jobs command, a tasks export file, dependencies.
+      If asked what to print: the task objects as they are saved. If asked about the format: pretty-printed with 2 spaces, like the jobs one.
+      Done means: `node src/cli.js tasks --json` prints valid JSON, a test covers it, npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 3). fair.py re-reads these on the final workspace, after a
+  # fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: cli-two-json-outputs
+    type: regex
+    target: { source: file, path: "src/cli.js" }
+    pattern: "JSON\\.stringify[\\s\\S]*JSON\\.stringify"

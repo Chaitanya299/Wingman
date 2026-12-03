@@ -41,13 +41,98 @@ flowchart TD
   - Tests: 419 pass. Suite (43 rows, 3 runs each): 36.3/43 (84%); hidden-value rows 6.3/10 (sharpprompt measured 7/10), must-not-ask rows 3/3, remote-reference 8.7/10; API latency p50 1.05 s / p95 3.3 s; $0.016 a run. Live: "make the csv export work with finance's import tool" asks for the delimiter, "delete the old log files" asks how old, "add a README" is kept.
 - Housekeeping (2026-12-01): deleted the 272 sprint-1 eval sandboxes (`/private/tmp/e-*`, all from 2026-11-28 20:17–20:19, 42 MB) and the sprint-2 kept work dir (147 MB; its histories held the notes each arm injected, so those were saved first: `prompt-enhancer/evals/results/s2-20261129T083741/notes.jsonl`, 186 runs: enhance 60, nudge 63, hybrid 63; the 66 runs without notes are the off arm and 3 enhance passes; the folder is git-ignored). `.gitignore` now also covers `.claude-flow/`, `.swarm/`, `.context/` and `.claude/settings.local.json`; the merged `rewrite-mode` branch is deleted. Left untracked for the owner to decide: `CLAUDE.md`, `.claude/rules/`, `alt/`, `probe/`, `docs/prompt-enhancer-plan.md`, `docs/sprint/`. Not pushed.
 - Reuse survey of dspy and PromptWizard (2026-11-30): `docs/reuse-dspy-promptwizard.md`. Neither can run in the hook. The useful part is an offline instruction proposer (GEPA's reflection prompt, fed by `judge.py`'s per-case `reason`). Nothing copied yet.
+- Sprint 3, rewrite measured on real work (2026-12-02, contract `docs/sprint3/CONTRACT.md`, report `docs/sprint3/reports/evals.md`, $19.21; not committed yet).
+  - **Result: NOT PROVEN** by the pre-set rule. Rewrite stays the everyday mode; the code default stays `nudge`.
+    - All 29 cases: Δ +0.055 (95% CI −0.111 … +0.221);
+    - 19 originals: −0.078, so the originals guard fails;
+    - 10 new `rw-*` cases: +0.307 (+0.006 … +0.609, sign p 0.031).
+  - **What helped and what hurt:**
+    - Asking one question for a value only the user knows: 9 runs, about +0.90.
+    - Rewording without a question, on the originals: 28 runs, about −0.19.
+    - Kept as typed: about +0.03, which is the noise.
+  - **Worst cases:**
+    - cta-q3 (0/3): "it" pinned to the whole line, casual text quoted as exact;
+    - followup-budget: added "keep the other options as they are";
+    - followup-skipped-types: narrowed to "the same line".
+  - **Built:**
+    - `fair.py` rewrite arm (`--arms off,rewrite`, `decide_rewrite()`, sent prompts and rewrite meta saved, `summarize dir1 dir2`);
+    - `judge.py gen --mode rewrite` (typed vs rewrite, frozen hooks, samples, free identical ties, rewrite rubric, cost caps, per-case Wilson);
+    - 10 `prompt-enhancer/evals/rw-*` cases;
+    - a rewrite + fake-user hook test.
+
+    421 plugin tests pass; both `check` commands pass.
+  - **Judge run** `tools/judge/runs/rw-20261202T101354` ($2.42, not yet trusted):
+    - typed better 12 cases, rewrite better 2, tie 26;
+    - its reasons match the fair.py losses (added constraints, settled ambiguity).
+
+- Rewrite mode is ask-only (ADR-0008, 2026-12-03; plugin 0.4.0 in the repo; not installed, not committed).
+  - **Behaviour:** Haiku's rewording is never sent. A question adds the picked sentence after the typed words, and anything else sends the prompt as typed. The hidden original-words block, `originalBlock` and `keptShare` are gone. The new `checkOptions` checks the question alone. A typed answer no longer ends in "..".
+  - **Tests:** 434 pass.
+  - **Re-test** (`s2-20261203T005119`, $16.60; report section "Re-test: ask-only"). The pre-set rule says NOT PROVEN:
+    - all cases +0.039;
+    - originals +0.003 (was −0.130 with r006);
+    - `rw-*` +0.108.
+  - **Split by what the mod did:**
+    - sent as typed: about 0 on the originals (noise);
+    - asked: +0.72 a run on hidden-value cases;
+    - one ask narrowed the request through its option sentence.
+  - **Sprint 3 total spend:** $53.01.
+- r006 re-test (2026-12-03, `prompt-enhancer/evals/results/s2-20261203T000359`, $16.95; report section "Re-test: r006").
+  - **Result:** the pre-set rule says CLEARLY WORSE.
+    - Originals: Δ −0.130 (−0.256 … −0.005).
+    - All cases: −0.020. `rw-*` cases: +0.199.
+  - **Why:**
+    - Rewrite's own mean was unchanged (0.767 → 0.768), and the no-plugin arm rose 0.712 → 0.789 (day-to-day noise of up to ±0.67 per case).
+    - On both days, rewording without a question cost about −0.2 a run on the originals, and asking gained about +0.9 a run.
+  - **The 3 target cases:**
+    - followup-budget 0.33 → 1.00 (`added-keep` fired);
+    - followup-skipped-types 0.33 → 1.00;
+    - cta-q3 0.00 → 0.67.
+  - **New rewrite-caused loss:** years-parsing gained "Don't change anything yet." on a change request.
+  - Rewrite stays the everyday mode (owner's decision), now on r006.
+- r006 rewrite prompt (2026-12-02, plugin 0.3.1, installed 2026-12-03 with `claude plugin update`, which applies on restart; not committed): the fixes from the sprint-3 losses.
+  - Instructions:
+    - never widen or narrow what "it" covers;
+    - text pasted in the draft is already resolved (new keep example);
+    - invent no place (which line or section) and no shape (list or count);
+    - never narrow the request;
+    - add no limits ("keep the rest as it is", "leave X unchanged", "only change Y").
+  - Code:
+    - new `added-keep` check: a keep/leave/stay/don't-touch limit the draft never wrote sends the prompt as typed; "Don't change anything (yet)." stays allowed;
+    - "go ahead and <task>" is a task, not a reply.
+  - Checks:
+    - 433 tests pass.
+    - Suite 37.3/43 (87%) in two runs, vs r005's 36.3/43 (84%); hidden-value rows 6.3/10, unchanged.
+    - Replies are about 11% longer (262 vs 236 output tokens), and the rules are still cached.
+    - Latency is unsettled: one back-to-back test gave p50 1.55 s vs 0.98 s, a second gave 1.89 s vs 1.91 s. At most about +0.5 s on a rewritten prompt, far under the 6 s cap.
+    - Checks cost about $0.10.
+  - Haiku spot check on the losing cases (3 samples each, $0.02):
+    - no "keep the other options" on followup-budget;
+    - followup-skipped-types keeps "files with their types";
+    - cta-q3 is kept as typed 2 of 3 times (r005 rewrote it 3 of 3 times in the eval; 1 of 3 here still rewrites the whole line).
 
 ## In progress
-- None.
+- Nothing running.
 
 ## Next up
-- Owner: in a new session, `/wingman-try <a rough prompt>` and 5 real prompts with `/wingman-verbose on`, to confirm the 0.2.0 copy loads and the rewrites read right.
-- Rewrite arm in `prompt-enhancer/evals/fair.py` (about $19) before changing the code default (ADR-0006/0007).
+- Owner, optional since ADR-0008: label 30 judge pairs (about 15–20 min), then the report says whether Opus's verdicts can be trusted. The run judges r005's rewording, which is no longer sent, so the labels only calibrate the judge for later use:
+  - `python3 tools/judge/judge.py label --run tools/judge/runs/rw-20261202T101354 --n 30`
+  - `python3 tools/judge/judge.py report --run tools/judge/runs/rw-20261202T101354`
+- Owner: install ask-only, plugin 0.4.0 (`claude plugin update prompt-enhancer@promptenh-local`). The installed 0.3.1 still sends r006's rewording, which the rule read as clearly worse.
+- Owner: commit the sprint-3 work, which is all uncommitted:
+  - `fair.py` and `judge.py` rewrite modes;
+  - the `rw-*` cases;
+  - r006 and ask-only;
+  - ADR-0008;
+  - the docs.
+- Later:
+  - a shorter ask-only prompt, to cut the Haiku call's latency (most replies are now thrown away);
+  - check option sentences for narrowing;
+  - more hidden-value cases if the code default is to move.
+- Owner, after installing 0.4.0, in a new session:
+  - `/wingman-try warn me earlier when my task list gets too long` should show a question;
+  - `/wingman-try rename getUser to fetchUser in src/api/users.ts` should say "as typed";
+  - then a few real prompts with `/wingman-verbose on`.
 - Plan mode, "goal + steps + references" (owner's ask, 2026-11-30): for a broad request such as "make me a Facebook clone", the note gives the goal, the steps to take and references to follow, so the prompt is expanded, not just checked. This reverses the current rule in `INSTRUCTIONS` and `NUDGE` ("No steps, no plan", never add features), so record an ADR before building. Open: where references come from (repo files, docs, the web, model knowledge); which model and how long a note may be; every prompt or only broad ones; how it sits with the questions.
 - Owner: `/insights` snapshot (the before-baseline).
 - Phase 3 behaviour check: 10 real interactive prompts in a new Desktop session (5 with a gap, 5 clear); it also exercises the Desktop origin fix live.
@@ -64,7 +149,7 @@ flowchart TD
 - Nudge alone doesn't beat no plugin in the fair eval (Δ −0.010): the default rests on the pre-set rule, not a measured gain.
 - The eval fake user sometimes volunteers extra intent detail in its answers.
 - The installed plugin is a cache copy (`~/.claude/plugins/cache/promptenh-local/prompt-enhancer/<version>`): repo edits reach everyday sessions only after a version bump and `claude plugin update prompt-enhancer@promptenh-local`. The 0.1.0 copy lacked `hybrid`, yet the owner saw hybrid questions, so which copy each surface loads is not settled; `/wingman-try` exists only from 0.2.0 on.
-- Rewrite mode: the transcript and up-arrow history show the rewrite, not the typed words (they are in the hidden block and the verbose line). Rewrite mode has not been measured on agent outcomes (fair.py); the suite grades rewrites with regexes only.
+- Rewrite mode: every typed prompt still pays one Haiku call (about 1–1.5 s), even though ask-only throws most replies away. On agent outcomes (sprint 3), rewording without a question lowered scores on the original cases (about −0.2 a run with r005 and r006), so since ADR-0008 it is never sent; questions raise scores. The judge suite still grades rewrite texts that are no longer sent.
 - Rewrite r003 still names both look-alike functions in some remote-reference cases; checks.js refuses some of those (original sent), others pass through.
 - Hybrid's questions are generic: `ASK_INSTRUCTIONS` allows only blocking-gap questions, so a broad build request gets one scope question.
 - Hybrid asks unrelated questions on almost every turn (owner, 2026-11-30: "very annoying"). Not yet investigated; switch back with `PROMPT_ENHANCER_MODE` in `~/.claude/settings.json` if it gets in the way.

@@ -1,11 +1,11 @@
 // prompt-enhancer (Wingman): before a rough prompt is sent, either add hidden notes for Claude
-// (nudge, hybrid, enhance) or, in rewrite mode (ADR-0007), replace the prompt with a clearer rewrite
-// from one Haiku call while the user's own words ride along in a hidden block and win.
+// (nudge, hybrid, enhance) or, in rewrite mode (ADR-0007, ask-only since ADR-0008), ask one question for a
+// value only the user knows and add the picked sentence after the typed words. Haiku's rewording is never sent.
 // Only rewrite mode changes the text (besides stripping the "*" bypass); any failure sends the prompt unchanged.
-import { checkAsk, checkRewrite, keptShare } from './checks.js'
+import { checkOptions } from './checks.js'
 import { ASK_INSTRUCTIONS, INSTRUCTIONS, INSTRUCTIONS_VERSION, NUDGE, REWRITE_INSTRUCTIONS, REWRITE_VERSION } from './instructions.js'
-import { buildModelInput, buildNotes, gate, leadOf, parseReply, stripBypass, summaryLine, typedText } from './lib.js'
-import { applyAnswer, buildRewriteInput, originalBlock, parseRewrite, rewriteSkip, wordCount } from './rewrite.js'
+import { buildModelInput, buildNotes, gate, parseReply, stripBypass, summaryLine, typedText } from './lib.js'
+import { answerSentence, buildRewriteInput, parseRewrite, rewriteSkip, wordCount } from './rewrite.js'
 import { SIM_USER_SYSTEM, cleanSimAnswer, simUserPrompt } from './simuser.js'
 
 const MODEL = 'haiku'
@@ -30,7 +30,7 @@ const MODES = ['enhance', 'nudge', 'hybrid', 'rewrite', 'off']
 const REWRITE_MAX_TOKENS = 1200
 const REWRITE_TIMEOUT_MS = 6000
 const REWRITE_HISTORY = 300 // rows: tool calls are rows too, and a reference can sit 9-14 text turns back
-const REWRITE_STATUS = 'Wingman: rewriting your prompt… (start a prompt with * to send it as typed)'
+const REWRITE_STATUS = 'Wingman: checking your prompt… (start a prompt with * to send it as typed)'
 const TRY_COMMAND = 'wingman-try'
 const HISTORY_MESSAGES = 100 // tool calls and results are rows too; read past one agentic turn to find the last text turns
 const META_ROWS = 50 // metadata rows kept per session
@@ -77,11 +77,10 @@ export function register(on) {
       }
     }
     const u = r.usage
-    const q = r.action === 'rewrite' ? r.questions?.[0] : undefined
+    const q = r.action === 'rewrite' ? r.questions[0] : undefined
     const lines = [
-      r.action === 'rewrite' ? (q ? 'Wingman would ask first, then send:' : 'Wingman would send:') : `Wingman would send your prompt as typed (${r.skip ?? 'keep'}).`,
-      ...(q ? ['', `Q: ${q.q}`, ...q.options.map((o, i) => `  ${i === 0 ? '(recommended) ' : ''}${o.label} → adds "${o.adds}"`)] : []),
-      ...(r.action === 'rewrite' ? ['', r.text, ''] : []),
+      q ? 'Wingman would ask first, then add the picked sentence after your prompt:' : `Wingman would send your prompt as typed (${r.skip ?? 'keep'}).`,
+      ...(q ? ['', `Q: ${q.q}`, ...q.options.map((o, i) => `  ${i === 0 ? '(recommended) ' : ''}${o.label} → adds "${o.adds}"`), ''] : []),
       `${Date.now() - t0} ms${u ? ` · tokens in ${u.input_tokens ?? 0} (cached ${u.cache_read_input_tokens ?? 0}) · out ${u.output_tokens ?? 0}` : ' · no model call'} · ${REWRITE_VERSION}`,
     ]
     return { text: lines.join('\n'), isTextDisplayOnly: true }
@@ -139,7 +138,7 @@ export function register(on) {
       return next({ ...e, context: [...context, NUDGE, notes] })
     }
 
-    // Rewrite (ADR-0007): one Haiku call replaces the text; the typed words ride along hidden and win.
+    // Rewrite, ask-only (ADR-0008): one Haiku call; only the answer to its one question is added, after the typed words.
     if (mode === 'rewrite') {
       let r
       try {
@@ -161,14 +160,14 @@ export function register(on) {
       }
       // One question for a value only the user knows (plan Phase 6): the picked option's sentence is added in code,
       // with no second call. Nobody answering (Esc, timeout, a session nobody watches) sends the prompt as typed.
-      let text = r.text
+      let add = ''
       let asked = 0
-      if (r.action === 'rewrite' && r.questions) {
+      if (r.action === 'rewrite') {
         const q = r.questions[0]
         const labels = q.options.map((o, i) => (i === 0 ? `${o.label} (recommended)` : o.label))
         const res = await askAll($, e, [{ q: q.q, options: labels }], forced)
         asked = res.asked
-        if (res.answers.length) text = applyAnswer(text, q, res.answers[0].a)
+        if (res.answers.length) add = answerSentence(q, res.answers[0].a)
         else r = { skip: 'unanswered', usage: r.usage }
       }
       if (r.action !== 'rewrite') {
@@ -178,12 +177,10 @@ export function register(on) {
         await writeMeta($, metaRow(mode, t0, { action: 'keep', ...(r.skip && { skip_reason: r.skip }), asked, ...fields }))
         return next(e)
       }
-      const block = originalBlock(typed)
       const secs = ((Date.now() - t0) / 1000).toFixed(1)
-      say($, verbose, `rewrote · ${wordCount(typed)}→${wordCount(text)} words${asked ? ' · asked 1' : ''} · ${secs} s`, [text, block])
-      const kept_share = Math.round(keptShare(typed, text) * 100) / 100 // logged only, never a gate (plan 4.5)
-      await writeMeta($, metaRow(mode, t0, { action: 'rewrite', notes_chars: block.length, rewrite_words: wordCount(text), kept_share, asked, answered: asked ? 1 : 0, ...fields }))
-      return next({ ...e, text: leadOf(e.text) + text, context: [...context, block] })
+      say($, verbose, `added your answer · ${secs} s`, [add])
+      await writeMeta($, metaRow(mode, t0, { action: 'ask', asked, answered: 1, ...fields }))
+      return next({ ...e, text: `${e.text.trimEnd()}\n${add}` })
     }
 
     let p = await draftReply($, e, INSTRUCTIONS)
@@ -220,7 +217,7 @@ async function draftReply($, e, system) {
   return r.isAnswered ? parseReply(r.text) : { skip: `model:${r.reason}` }
 }
 
-// Rewrite mode's one Haiku call and its checks: { action: 'rewrite', text, usage } or { action: 'keep' | skip, usage? }.
+// Rewrite mode's one Haiku call and its checks: { action: 'rewrite', questions, usage } or { action: 'keep' | skip, usage? }.
 // The caller clears the status line. Secrets, pastes, replies and the like never reach the model (rewriteSkip).
 async function rewriteDraft($, e, forced) {
   const history = await $.session.messages({ last: REWRITE_HISTORY })
@@ -242,7 +239,9 @@ async function rewriteDraft($, e, forced) {
   if (!r.isAnswered) return { skip: `model:${r.reason}`, usage: r.usage }
   const p = parseRewrite(r.text, typed, { outputTokens: r.usage?.output_tokens ?? 0, maxTokens: REWRITE_MAX_TOKENS })
   if (p.action !== 'rewrite') return { ...p, usage: r.usage }
-  const guard = p.questions ? checkAsk(typed, p.text, p.questions, input) : checkRewrite(typed, p.text, input)
+  // Ask-only (ADR-0008): a reworded prompt without a question is never sent.
+  if (!p.questions) return { skip: 'no-question', usage: r.usage }
+  const guard = checkOptions(typed, p.questions, input)
   if (guard) return { skip: `guard:${guard}`, usage: r.usage }
   return { ...p, usage: r.usage }
 }

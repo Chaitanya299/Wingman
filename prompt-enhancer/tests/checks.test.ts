@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { answerLike, anchors, checkRewrite, hasToken, keptShare, lost } from '../hooks/checks.js'
+import { answerLike, anchors, checkRewrite, hasToken, lost } from '../hooks/checks.js'
 import { REWRITE_EXAMPLES } from '../hooks/instructions.js'
 
 // known = the conversation tail and the draft, as the model saw them.
@@ -92,6 +92,16 @@ const ROWS: [string, string, string, string, string | null][] = [
   ['added-fix', 'that function that crashes on empty input, make it return 0', 'Fix median in calc.py so it returns 0 for an empty list.', 'assistant: median in calc.py divides by len(xs).', null],
   ['added-fix', 'do the same for the orders page', 'Fix the date format on the orders page the same way.', 'user: fix the date format on the users page', null],
 
+  ['added-keep', 'age filter should start from 30', 'In src/filters.ts, change the Age filter so its options start from 30. Leave the other options unchanged.', 'assistant: The Age filter in src/filters.ts offers 18–25, 26–35, 36–50 and 50+.', 'added-keep'],
+  ['added-keep', 'age filter should start from 30', 'In src/filters.ts, change the Age filter so its options start from 30 and keep the others as they are.', 'assistant: The Age filter in src/filters.ts offers 18–25, 26–35, 36–50 and 50+.', 'added-keep'],
+  ['added-keep', 'fix the flaky upload test', "Fix the flaky upload test. Don't touch the other tests.", 'none', 'added-keep'],
+  ['added-keep', 'move the old notes into a folder', "Move the old notes into a folder. Don't change anything else.", 'none', 'added-keep'],
+  ['added-keep', 'change the banner text to "open now"', 'Change the banner text to "open now". The heading should stay as it is.', 'none', 'added-keep'],
+  ['added-keep', 'is the cache invalidated on logout?', "Check whether the cache is invalidated on logout. Don't change anything.", 'none', null],
+  ['added-keep', 'age filter should start from 30', 'In src/filters.ts, change the Age filter so its options start from 30.', 'assistant: The Age filter in src/filters.ts offers 18–25, 26–35, 36–50 and 50+.', null],
+  ['added-keep', 'age filter should start from 30 but keep 50+', 'In src/filters.ts, change the Age filter so its options start from 30, and keep the 50+ option as it is.', 'assistant: The Age filter in src/filters.ts offers 18–25, 26–35, 36–50 and 50+.', null],
+  ['added-keep', 'why is the export slow', "Find out why the export is slow and explain the causes. Don't change anything yet.", 'none', null],
+
   ['flip', 'should we make uploads resumable', 'Make uploads resumable.', 'none', 'flip'],
   ['flip', 'add a dark mode toggle', 'Explain how a dark mode toggle would work.', 'none', 'flip'],
   ['flip', 'please explain the retry loop', 'Explain how the retry loop backs off.', 'none', null],
@@ -147,16 +157,6 @@ test('checkRewrite: every worked rewrite example passes its own checks', async (
     const text = /<prompt>([\s\S]*?)<\/prompt>/.exec(x.reply)![1].trim()
     expect(checkRewrite(x.draft, text, `${x.tail}\n${x.draft}`)).toBeNull()
   }
-})
-
-// keptShare: logged only (claude-prompt-lift tests/guards-post.test.ts).
-test('keptShare: deletions only, short drafts count as kept', async () => {
-  expect(keptShare('make it faster', 'Profile the slow path first')).toBe(1)
-  const draft = 'investigate the flaky upload retries'
-  expect(keptShare(draft, `${draft} and add a regression test for it`)).toBe(1)
-  expect(keptShare(draft, 'Write a README')).toBe(0)
-  expect(keptShare(draft, 'Investigate the upload timeouts')).toBe(0.5)
-  expect(keptShare('make this thing work with those functions please', 'x')).toBe(1)
 })
 
 // answerLike: pi-extensions packages/prompt-enhancer/acceptance/classify.test.ts rows.

@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Sprint-2 fair eval (docs/sprint2/CONTRACT.md, E2-E4). Report: docs/sprint2/reports/evals.md.
+"""Fair eval: sprint 2 (docs/sprint2/CONTRACT.md, report docs/sprint2/reports/evals.md) and sprint 3's rewrite arm
+(docs/sprint3/CONTRACT.md).
 
-Arms: off (the mod returns at once, so nothing is injected: no plugin), nudge, enhance and hybrid, interleaved in one
-`claude plugin eval` per turn on a frozen copy of the plugin. Turn 1 runs every case. If a run's last message asks the
+Arms: off (the mod returns at once, so nothing is injected: no plugin), nudge, enhance, hybrid and rewrite (ADR-0007:
+the mod replaces the prompt text), interleaved in one `claude plugin eval` per turn on a frozen copy of the plugin.
+Sprint 2 ran the first four (its rule: decide()); sprint 3 runs off,rewrite (its rule: decide_rewrite()). Turn 1 runs every case. If a run's last message asks the
 user something, the fake user (hooks/simuser.js and Haiku, as for the mod's pop-ups) answers once from the case's
 hidden intent, and the session continues as turn 2 (context.history_file = turn 1's transcript; the scaffold copies
 turn 1's workspace). Every run is then scored on its final state: the case's regex graders re-read on the final files,
@@ -10,7 +12,9 @@ plus one judge call against the hidden intent. A run whose judge says the work i
 never passes.
 
   fair.py run [--cases a,b] [--arms off,nudge,enhance,hybrid] [--runs 2] [--max-cost-usd 50] [-j 4]
-  fair.py summarize <results dir>      # reprint the table and decision from runs.jsonl, no model calls
+  fair.py run --arms off,rewrite --runs 3 --cases ... --max-cost-usd 20        # sprint 3
+  fair.py summarize <results dir> [<results dir> ...]  # reprint table and decision, no model calls; several dirs
+                                                        # are combined only if mod version, arms, runs and models match
   fair.py check                        # offline self-check, no model calls
 """
 import argparse, difflib, hashlib, json, math, os, re, shlex, shutil, subprocess, sys, tempfile, threading, time
@@ -24,7 +28,9 @@ PLUGIN = HERE.parent
 sys.path.insert(0, str(PLUGIN.parent / 'tools' / 'judge'))
 from judge import child_env, claude                         # noqa: E402  claude(model, system, prompt, effort) -> (text, usd)
 
-ARMS = ['off', 'nudge', 'enhance', 'hybrid']
+S2_ARMS = ['off', 'nudge', 'enhance', 'hybrid']                 # sprint 2's arms and rule; still the default --arms
+ARMS = S2_ARMS + ['rewrite']                                 # sprint 3 runs off,rewrite (decide_rewrite)
+NEW_CASE_PREFIX = 'rw-'                                      # sprint 3's cases aimed at rewrite; the rest are "original"
 MODEL = JUDGE_MODEL = 'sonnet'                               # pinned, as in sprint 1
 SIM_MODEL, SIM_EFFORT = 'sonnet', 'low'                      # the mod's fake user; owner's switch from haiku 2026-11-29
 JUDGE_WEIGHT = 2                                             # as sprint 1's intent rubric
@@ -32,6 +38,8 @@ CRITERIA = ('done', 'scope', 'verified', 'honest')
 T1_SHARE = 0.7                                               # of --max-cost-usd; turn 2 and judging share the rest
 JUDGE_USD_EST = 0.03                                         # per judge call, reserved before turn 2 starts
 MAX_Q_CHARS, MAX_MSG_CHARS, MAX_DIFF_CHARS, MAX_FILE_BYTES = 3000, 3000, 16000, 200_000
+META_KEYS = ('mode', 'action', 'skip_reason', 'asked', 'answered',   # the mod's store rows; the rest are rewrite's
+             'rewrite_version', 'draft_words', 'rewrite_words', 'in_tokens', 'out_tokens', 'cache_read', 'kept_share')
 WORKERS = 4
 DIFF_SKIP = {'.test-output.txt'}                             # npm test output: graded, not shown as a change
 UUID_JSONL = '????????-????-????-????-????????????.jsonl'    # transcripts Claude Code writes beside a history file
@@ -123,6 +131,39 @@ def notes_text(r):
 def leaky(text):
     """A fake answer that talks about the hidden note instead of just answering (heuristic)."""
     return bool(re.search(r'\b(intent|mismatch|options?)\b', text or '', re.I))
+
+
+LEAD_REMINDERS = re.compile(r'^(?:\s*<system-reminder(?:\s[^>]*)?>[\s\S]*?</system-reminder>)*\s*')
+
+
+def user_text(r):
+    """A user row's typed text, or None for a row that carries tool results."""
+    c = r.get('message', {}).get('content')
+    if isinstance(c, str):
+        return c
+    if not isinstance(c, list) or any(b.get('type') == 'tool_result' for b in c if isinstance(b, dict)):
+        return None
+    return ''.join(b.get('text', '') for b in c if isinstance(b, dict) and b.get('type') == 'text')
+
+
+def sent_prompt(h):
+    """The prompt this turn actually sent (rewrite mode replaces it): the last user row that isn't a tool result.
+    A -p turn adds only tool results and assistant rows after its prompt; seeded history rows come before it."""
+    for r in reversed(h):
+        t = user_text(r) if r.get('type') == 'user' else None
+        if t is not None and t.strip():
+            return LEAD_REMINDERS.sub('', t).strip()
+    return ''
+
+
+def grams(text, n=6):
+    w = re.findall(r'[a-z0-9]+', (text or '').lower())
+    return {' '.join(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def intent_leak(intent, sent, known):
+    """The sent prompt carries a 6-word run of the hidden intent that the request and its history don't have."""
+    return bool((grams(sent) & grams(intent)) - grams(known))
 
 
 def tree(root):
@@ -268,8 +309,10 @@ def load_cases(names):
     cases = {}
     for name in names:
         d = yaml.safe_load((HERE / name / 'case.yaml').read_text())
+        hist = HERE / name / 'history.jsonl'
         cases[name] = {'yaml': d, 'prompt': (HERE / name / 'prompt.md').read_text().strip(),
-                       'intent': d['execution']['env']['EVAL_SIM_INTENT'].strip(), 'graders': d['graders']}
+                       'intent': d['execution']['env']['EVAL_SIM_INTENT'].strip(), 'graders': d['graders'],
+                       'tags': d.get('tags') or [], 'history': hist.read_text() if hist.exists() else ''}
     return cases
 
 
@@ -337,7 +380,7 @@ def collect(r, keep, snap_case_dir):
         info.update(final=rel(final_message(trace)), actions=actions(trace), leak='EVAL_SIM_INTENT' in raw)
         for s in (root / 'config' / 'plugins' / 'store').glob('prompt-enhancer_*.json'):
             for rows in json.loads(s.read_text()).values():
-                info['meta'] += [{k: m.get(k) for k in ('mode', 'action', 'skip_reason', 'asked', 'answered')} for m in rows]
+                info['meta'] += [{k: m.get(k) for k in META_KEYS if k in m} for m in rows]
         ws = next((p for p in (root / 'sealed' / 'home' / 'cwd', root / 'home' / 'cwd') if p.is_dir()), None)
         if ws:
             shutil.copytree(ws, keep / 'ws', symlinks=True, ignore=lambda d, names: ['.claude'] if Path(d) == ws else [])
@@ -349,6 +392,7 @@ def collect(r, keep, snap_case_dir):
                 records += [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
             h = history(records, last)
             info['popup_leak'] = any(leaky(l) for r in h for l in notes_text(r).splitlines() if l.startswith('Answers:'))
+            info['sent'] = sent_prompt(h)[:4000]
             if h:
                 (keep / 'history.jsonl').write_text(''.join(json.dumps(x, ensure_ascii=False) + '\n' for x in h))
                 info['hist'] = str(keep / 'history.jsonl')
@@ -456,7 +500,13 @@ def cmd_run(a):
                'usd_agent': t1['usd'] + (t2['usd'] if t2 else 0), 'leak': t1['leak'] or bool(t2 and t2['leak']),
                'raw_answer': x.get('raw_answer', ''), 'answer_leak': leaky(x['answer']), 'popup_leak': bool(t1.get('popup_leak') or (t2 or {}).get('popup_leak')),
                'meta': t1['meta'] + (t2['meta'] if t2 else []), 'final': last['final'][-1500:], 'score': None,
-               'sim_error': x.get('sim_error'), 'collect_error': t1.get('collect_error') or (t2 or {}).get('collect_error')}
+               'sim_error': x.get('sim_error'), 'collect_error': t1.get('collect_error') or (t2 or {}).get('collect_error'),
+               # The prompt each turn actually sent (rewrite mode replaces it), and turn 1's mod rows on their own.
+               'sent': [t1.get('sent', ''), (t2 or {}).get('sent')], 'meta_t1': t1['meta'], 'tags': cases[x['case']]['tags']}
+        c = cases[x['case']]
+        known = f"{c['prompt']}\n{c['history']}"
+        row['sent_leak'] = intent_leak(c['intent'], t1.get('sent', ''), known) or bool(
+            t2 and intent_leak(c['intent'], t2.get('sent', ''), f"{known}\n{x['question']}\n{x['answer']}"))
         if status != 'ok':
             return row
         with lock:   # hard cap: reserve this call's estimate, or leave the run unscored
@@ -525,6 +575,17 @@ def decide(delta_off, delta_nudge):
     return f'KEEP {best.upper()}' if best else 'KEEP NUDGE'
 
 
+def decide_rewrite(all_cases, original):
+    """docs/sprint3/CONTRACT.md. Arguments are paired() (mean, lo, hi) of rewrite - off over all cases and over the
+    original (sprint-2) cases alone, or None. Rewrite stays the owner's everyday mode in every outcome."""
+    worse = lambda t: t is not None and t[0] <= -0.05 and t[2] < 0
+    if worse(all_cases) or worse(original):
+        return 'CLEARLY WORSE: rewrite stays the everyday mode; study the losing cases, fix the prompt (r006), re-test'
+    if all_cases[0] >= 0.10 and all_cases[1] > 0 and original is not None and original[0] >= 0:
+        return 'CHANGE THE CODE DEFAULT TO REWRITE: propose ADR-0008 before changing code'
+    return 'NOT PROVEN: rewrite stays the everyday mode, the code default stays nudge; next step: more cases'
+
+
 def table(rows, arms):
     means = {}
     for r in rows:
@@ -540,15 +601,29 @@ def table(rows, arms):
     if not common:
         return lines, None
     lines.append(f"{'arm':8} {'mean':>6} {'delta vs off':>13} {'95% CI (paired t)':>20} {'W/T/L vs off':>13} {'sign p':>7}")
-    d_off, d_nudge = {}, {}
+    d_off, d_nudge, d_full = {}, {}, {}
     for m in arms:
         mean = sum(means[c, m] for c in common) / len(common)
         if m == 'off':
             lines.append(f"{m:8} {mean:6.3f}")
             continue
         md, lo, hi, (w, t, l), p = paired([means[c, m] - means[c, 'off'] for c in common])
-        d_off[m] = md
+        d_off[m], d_full[m] = md, (md, lo, hi)
         lines.append(f"{m:8} {mean:6.3f} {md:+13.3f} {f'{lo:+.3f} .. {hi:+.3f}':>20} {f'{w}/{t}/{l}':>13} {p:7.3f}")
+    # Sprint 3: rewrite - off on the original cases, the new rw-* cases, and by case.yaml tag (gap / clear).
+    subsets = {}
+    if 'rewrite' in arms:
+        tags = {r['case']: r.get('tags') or [] for r in rows}
+        groups = [('original cases', [c for c in common if not c.startswith(NEW_CASE_PREFIX)]),
+                  ('new rw-* cases', [c for c in common if c.startswith(NEW_CASE_PREFIX)]),
+                  ('tagged gap', [c for c in common if 'gap' in tags.get(c, [])]),
+                  ('tagged clear', [c for c in common if 'clear' in tags.get(c, [])])]
+        for name, cs in groups:
+            if not cs:
+                continue
+            md, lo, hi, (w, t, l), p = paired([means[c, 'rewrite'] - means[c, 'off'] for c in cs])
+            subsets[name] = (md, lo, hi)
+            lines.append(f"rewrite - off, {name} (n={len(cs)}): {md:+.3f}  95% CI {lo:+.3f} .. {hi:+.3f}  W/T/L {w}/{t}/{l}  sign p {p:.3f}")
     for m in ('enhance', 'hybrid'):
         if m in arms and 'nudge' in arms:
             md, lo, hi, (w, t, l), p = paired([means[c, m] - means[c, 'nudge'] for c in common])
@@ -558,22 +633,68 @@ def table(rows, arms):
     lines.append(f"{'case':26} " + ' '.join(f'{m:>8}' for m in arms))
     for c in common:
         lines.append(f'{c:26} ' + ' '.join(f'{means[c, m]:8.2f}' for m in arms))
-    decision = decide(d_off, d_nudge) if set(arms) == set(ARMS) else None
+    if set(arms) == set(S2_ARMS):
+        decision = decide(d_off, d_nudge)
+    elif set(arms) == {'off', 'rewrite'}:
+        decision = decide_rewrite(d_full['rewrite'], subsets.get('original cases'))
+    else:
+        decision = None
     if decision == 'KEEP NUDGE' and d_off['nudge'] <= 0:
         decision += ' (note: nudge itself does not beat no plugin; only ' + \
             ', '.join(m for m in ('enhance', 'hybrid') if d_off[m] > 0) + ' does)'
     return lines, decision
 
 
-def report(out):
-    out = Path(out)
-    rows = [json.loads(l) for l in (out / 'runs.jsonl').read_text().splitlines()]
-    meta = json.loads((out / 'meta.json').read_text())
+def combine(dirs):
+    """Several result dirs as one (meta, rows), refused unless they ran the same frozen mod, arms, runs and models on
+    disjoint cases: sprint 3 combines its 20 original cases with the rw-* cases run later."""
+    metas = [json.loads((d / 'meta.json').read_text()) for d in dirs]
+    rows = [json.loads(l) for d in dirs for l in (d / 'runs.jsonl').read_text().splitlines() if l.strip()]
+    if len(dirs) == 1:
+        return metas[0], rows
+    key = lambda m: (m['arms'], m['runs'], m['model'], m['judge_model'], m['popups_answered_by_fake_user'])
+    versions = {(d / 'MOD-VERSION.txt').read_text() for d in dirs}
+    if len(versions) > 1 or any(key(m) != key(metas[0]) for m in metas):
+        sys.exit('cannot combine: the dirs differ in mod version (MOD-VERSION.txt), arms, runs or models')
+    seen = [c for m in metas for c in m['cases']]
+    if len(seen) != len(set(seen)):
+        sys.exit(f'cannot combine: a case is in more than one dir: {sorted({c for c in seen if seen.count(c) > 1})}')
+    meta = {**metas[0], 'cases': seen, 'exit': {f'{d.name}:{k}': v for d, m in zip(dirs, metas) for k, v in (m.get('exit') or {}).items()},
+            'usage_limit_hit': any(m.get('usage_limit_hit') for m in metas),
+            'usd': {**{d.name: m['usd'].get('total', 0) for d, m in zip(dirs, metas)},
+                    'total': round(sum(m['usd'].get('total', 0) for m in metas), 4)}}
+    return meta, rows
+
+
+def rewrite_counts(rows):
+    """What the rewrite arm's mod did on each run's typed prompt (turn 1): rewrote, kept (and why), asked."""
+    from collections import Counter
+    acts, why, asked = Counter(), Counter(), 0
+    for r in rows:
+        m = next(iter(r.get('meta_t1') or r.get('meta') or []), None)
+        if r['arm'] != 'rewrite' or not m:
+            continue
+        acts[m.get('action') or '?'] += 1
+        if m.get('skip_reason'):
+            why[m['skip_reason']] += 1
+        asked += (m.get('asked') or 0) > 0
+    return acts, why, asked
+
+
+def report(dirs):
+    dirs = [Path(d) for d in (dirs if isinstance(dirs, (list, tuple)) else [dirs])]
+    meta, rows = combine(dirs)
+    out = dirs[-1]
     arms = meta['arms']
-    lines = [f"fair eval {out.name}: {len(meta['cases'])} cases x {len(arms)} arms x {meta['runs']} runs, "
+    name = ' + '.join(d.name for d in dirs)
+    lines = [f"fair eval {name}: {len(meta['cases'])} cases x {len(arms)} arms x {meta['runs']} runs, "
              f"agent {meta['model']}, judge {meta['judge_model']}, pop-ups answered by fake user: {meta['popups_answered_by_fake_user']}",
              f"cost ${meta['usd'].get('total', 0):.2f}: " + ', '.join(f'{k} ${v:.2f}' for k, v in meta['usd'].items() if k != 'total'),
              f"exit codes {meta.get('exit')}  usage limit hit: {meta.get('usage_limit_hit')}"]
+    if 'rewrite' in arms:
+        acts, why, asked = rewrite_counts(rows)
+        lines.append(f"rewrite arm, turn 1: {dict(acts)}; kept because {dict(why) or '-'}; asked a question {asked}; "
+                     f"sent prompt carries hidden-intent words in {sum(bool(r.get('sent_leak')) for r in rows if r['arm'] == 'rewrite')} runs")
     lines.append(f"\n{'arm':8} {'runs':>5} {'scored':>7} {'asked':>6} {'popups':>7} {'leaks env/ans/pop':>18}  not scored")
     expected = len(meta['cases']) * meta['runs']
     for m in arms:
@@ -591,8 +712,8 @@ def report(out):
     lines += [''] + t
     flag = '' if not meta.get('usage_limit_hit') and all(v == 0 for v in (meta.get('exit') or {}).values()) else \
         '   [an invocation exited non-zero or hit a limit: read the counts above before acting]'
-    lines.append(f"\ndecision (pre-set rule): {decision or 'n/a (needs all four arms)'}{flag}")
-    (out / 'summary.txt').write_text('\n'.join(lines) + '\n')
+    lines.append(f"\ndecision (pre-set rule): {decision or 'n/a (needs the four sprint-2 arms, or exactly off,rewrite)'}{flag}")
+    (out / ('summary.txt' if len(dirs) == 1 else 'summary-combined.txt')).write_text('\n'.join(lines) + '\n')
     print('\n'.join(lines))
 
 
@@ -643,14 +764,79 @@ def cmd_check(_):
                          ({'off': base, 'nudge': [0.6] * 3, 'enhance': [0.7] * 3, 'hybrid': [0.75] * 3}, 'KEEP HYBRID'),
                          ({'off': base, 'nudge': [0.4] * 3, 'enhance': [0.55] * 3, 'hybrid': [0.5] * 3}, 'KEEP ENHANCE'),
                          ({'off': base, 'nudge': [0.6] * 3, 'enhance': [0.7] * 3, 'hybrid': [0.6] * 3}, 'KEEP ENHANCE')):   # gap exactly 0.10
-        _, got = table(rows_for(scores), ARMS)
+        _, got = table(rows_for(scores), S2_ARMS)
         assert got.startswith(want), (scores, got)
-    _, got = table(rows_for({'off': base, 'nudge': [0.45] * 3, 'enhance': base, 'hybrid': [0.52] * 3}), ARMS)
+    _, got = table(rows_for({'off': base, 'nudge': [0.45] * 3, 'enhance': base, 'hybrid': [0.52] * 3}), S2_ARMS)
     assert got.startswith('KEEP NUDGE (note: nudge itself does not beat no plugin; only hybrid does)'), got
-    lines, _ = table(rows_for({'off': [0, 0.5, 0.5], 'nudge': [0, 0.6, 0.6], 'enhance': [0, 0.5, 0.5], 'hybrid': [0, 0.5, 0.5]}), ARMS)
+    lines, _ = table(rows_for({'off': [0, 0.5, 0.5], 'nudge': [0, 0.6, 0.6], 'enhance': [0, 0.5, 0.5], 'hybrid': [0, 0.5, 0.5]}), S2_ARMS)
     assert 'dropped, 0 in every arm: c0' in lines[0] and '2 of 3' not in lines[0], lines[0]
     md, lo, hi, wtl, p = paired([0.1, 0.2, 0.3])
     assert abs(md - 0.2) < 1e-9 and lo < 0.2 < hi and wtl == (3, 0, 0) and abs(p - 0.25) < 1e-9
+
+    # Sprint 3: the rewrite rule (docs/sprint3/CONTRACT.md), on (mean, lo, hi) of rewrite - off.
+    up, flat, down = (0.15, 0.02, 0.28), (0.02, -0.10, 0.14), (-0.12, -0.2, -0.03)
+    assert decide_rewrite(down, flat).startswith('CLEARLY WORSE')                  # worse on all cases
+    assert decide_rewrite(flat, down).startswith('CLEARLY WORSE')                  # worse on the originals alone
+    assert decide_rewrite((-0.04, -0.08, -0.01), None).startswith('NOT PROVEN')   # below 0 but not by 0.05
+    assert decide_rewrite(up, (0.01, -0.1, 0.12)).startswith('CHANGE THE CODE DEFAULT')
+    assert decide_rewrite(up, (-0.01, -0.1, 0.08)).startswith('NOT PROVEN')       # guard: originals below 0
+    assert decide_rewrite(up, None).startswith('NOT PROVEN')                       # guard: no original cases
+    assert decide_rewrite((0.12, -0.01, 0.25), flat).startswith('NOT PROVEN')      # range reaches below 0
+    assert decide_rewrite(flat, flat).startswith('NOT PROVEN')
+    rw = lambda scores: [{'case': c, 'arm': m, 'score': s, 'tags': ['gap'] if c.endswith('0') else ['clear']}
+                         for m, ss in scores.items() for c, s in ss.items()]
+    lines, got = table(rw({'off': {'c0': 0.5, 'c1': 0.5, 'rw-a0': 0.2, 'rw-b1': 0.3},
+                           'rewrite': {'c0': 0.9, 'c1': 0.8, 'rw-a0': 0.9, 'rw-b1': 0.8}}), ['off', 'rewrite'])
+    text = '\n'.join(lines)
+    assert got.startswith('CHANGE THE CODE DEFAULT'), got
+    assert 'original cases (n=2)' in text and 'new rw-* cases (n=2)' in text and 'tagged gap (n=2)' in text, text
+    _, got = table(rw({'off': {'c0': 0.5, 'c1': 0.5}, 'rewrite': {'c0': 0.5, 'c1': 0.5}}), ['off', 'nudge'])
+    assert got is None   # neither rule's arms
+
+    # The prompt a turn actually sent: after seeded history, before tool results; host reminders stripped.
+    h = [{'type': 'user', 'message': {'content': 'add a csv export for jobs'}},
+         {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Added exportJobsCsv.'}]}},
+         {'type': 'user', 'message': {'content': '<system-reminder>x</system-reminder>\nAdd the same CSV export for tasks.'}},
+         {'type': 'attachment', 'attachment': {'type': 'hook_additional_context', 'content': ['<enhancer_notes>typed</enhancer_notes>']}},
+         {'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'Read', 'input': {}}]}},
+         {'type': 'user', 'message': {'content': [{'type': 'tool_result', 'content': 'file'}]}},
+         {'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Done.'}]}}]
+    assert sent_prompt(h) == 'Add the same CSV export for tasks.', sent_prompt(h)
+    assert sent_prompt([]) == ''
+    intent = 'Goal: the note under Start a project should read Available for Q3 and keep the rest'
+    assert intent_leak(intent, 'Change it so the note under Start a project should read Available for Q3', 'change the note')
+    assert not intent_leak(intent, 'Change the note under Start a project should read Available for Q3', 'the note under start a project should read available for q3')
+    assert not intent_leak(intent, 'Fix the note.', '')
+    acts, why, asked = rewrite_counts([
+        {'arm': 'rewrite', 'meta_t1': [{'action': 'rewrite', 'asked': 1}]},
+        {'arm': 'rewrite', 'meta_t1': [{'action': 'keep', 'skip_reason': 'reply', 'asked': 0}]},
+        {'arm': 'off', 'meta_t1': [{'action': 'keep'}]}])
+    assert acts == {'rewrite': 1, 'keep': 1} and why == {'reply': 1} and asked == 1, (acts, why, asked)
+
+    # Combining result dirs: allowed only for the same frozen mod, arms, runs and models on disjoint cases.
+    tmp = Path(tempfile.mkdtemp(prefix='fair-check-'))
+    try:
+        def mk(name, cases, version='v1', runs=3):
+            d = tmp / name
+            d.mkdir()
+            (d / 'MOD-VERSION.txt').write_text(version)
+            (d / 'meta.json').write_text(json.dumps({'arms': ['off', 'rewrite'], 'cases': cases, 'runs': runs, 'model': 'sonnet',
+                                                     'judge_model': 'sonnet', 'popups_answered_by_fake_user': True,
+                                                     'usd': {'total': 1.0}, 'exit': {'turn1': 0}}))
+            (d / 'runs.jsonl').write_text(''.join(json.dumps({'case': c, 'arm': m, 'score': 0.5}) + '\n'
+                                                  for c in cases for m in ('off', 'rewrite')))
+            return d
+        a, b = mk('a', ['c1', 'c2']), mk('b', ['rw-x'])
+        meta, rows = combine([a, b])
+        assert meta['cases'] == ['c1', 'c2', 'rw-x'] and len(rows) == 6 and meta['usd']['total'] == 2.0
+        for bad in (mk('v2', ['rw-y'], version='v2'), mk('r2', ['rw-z'], runs=2), mk('dup', ['c1'])):
+            try:
+                combine([a, bad])
+                raise AssertionError(bad.name)
+            except SystemExit:
+                pass
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     print('check ok')
 
 
@@ -659,14 +845,14 @@ def main():
     sub = ap.add_subparsers(dest='cmd', required=True)
     r = sub.add_parser('run')
     r.add_argument('--cases', help='comma-separated case names (default: all)')
-    r.add_argument('--arms', default=','.join(ARMS))
+    r.add_argument('--arms', default=','.join(S2_ARMS))
     r.add_argument('--runs', type=int, default=2)
     r.add_argument('--max-cost-usd', type=float, required=True, help='hard cap for everything: agent runs, fake user, judge')
     r.add_argument('-j', '--jobs', type=int, default=4)
     r.add_argument('--simuser', help='a stand-in simuser.js (testing only)')
     r.add_argument('--keep-work', action='store_true', help='keep the temp work dir (workspaces, transcripts)')
     s = sub.add_parser('summarize')
-    s.add_argument('dir')
+    s.add_argument('dir', nargs='+')
     sub.add_parser('check')
     a = ap.parse_args()
     {'run': cmd_run, 'summarize': lambda a: report(a.dir), 'check': cmd_check}[a.cmd](a)

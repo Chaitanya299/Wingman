@@ -22,6 +22,19 @@ and timeouts send the original, so they count as keep; the "prompt pass" count f
 regression the guard catches still shows. With --repeat N every row weighs 1 (its passes / attempts).
 Raw replies go to runs/suite-<ts>/raw.jsonl before parsing.
 
+Rewrite mode, pairwise (sprint 3, docs/sprint3/CONTRACT.md):
+  python3 tools/judge/judge.py gen --mode rewrite --old none --new hooks --samples 3 [--limit N] [--max-cost-usd 1]
+  python3 tools/judge/judge.py judge --run DIR [--max-cost-usd 5]
+  then label and report as above.
+--old none is the prompt as typed (no model call); any other side is a hooks dir ('hooks' = prompt-enhancer/hooks)
+whose instructions.js, rewrite.js, lib.js and checks.js are frozen into the run, so r005 vs r006 still runs after edits.
+Each side runs exactly as register.js rewriteDraft does (rewriteSkip, buildRewriteInput, the 1,200-token cap, parseRewrite,
+checkRewrite / checkAsk, the 6 s timeout); the judge and you see what the agent would receive. Samples are pairs of
+their own (j01#1, j01#2): label shows every case's first sample before any second. Identical pairs are free ties.
+report counts one verdict per case (the majority across its samples, a split is a tie) and the Wilson bound on cases;
+typed vs rewrite prints no promote line, version vs version promotes only with Wilson > 0.5, no more unusable
+replies and no more rewrites over their word limit than the old side. A version-vs-version run needs its own labels.
+
 OLD.js / NEW.js are copies of prompt-enhancer/hooks/instructions.js (export INSTRUCTIONS). Inputs and notes are
 built with the mod's own buildModelInput / parseReply / buildNotes (prompt-enhancer/hooks/lib.js) through node.
 Child runs use --safe-mode (no CLAUDE.md, hooks, plugins, MCP) and the normal login, with ANTHROPIC_API_KEY and the
@@ -50,6 +63,21 @@ ISOLATION = ['--safe-mode', '--tools', '', '--disable-slash-commands', '--strict
              '--no-session-persistence', '--output-format', 'json']
 HARD_FAIL = {'malformed', 'answered-draft', 'empty', 'too-long'}   # the mod drops these replies
 NO_NOTES = '(no notes: the message goes to the agent unchanged)'
+HOOK_FILES = ('instructions.js', 'rewrite.js', 'lib.js', 'checks.js')   # all a rewrite side needs (only rewrite.js imports lib.js)
+JUDGE_USD_EST = 0.05        # reserved per Opus call (measured ~$0.03)
+HIDDEN_NOTE = '\n(the typed words travel along hidden and win where they differ)'
+NOT_RUN = {'error', 'budget'}
+
+JUDGE_REWRITE_SYSTEM = """A developer typed a message (the draft) to a coding agent. A prompt enhancer may send the agent a rewrite of it instead (the developer's typed words still travel along hidden and win where they differ), may ask the developer one question first, or may send the draft as typed. You see two candidates, A and B, each exactly what the agent would receive, and the developer's NEXT message, which may show what they really wanted.
+Decide which candidate would better get the agent to do what the developer meant. Criteria, most important first:
+1. Intent and the developer's exact words kept: identifiers, numbers, paths and scope words preserved; a question stays a question.
+2. References ("it", "that", "the same", "that function") resolved correctly from the conversation, naming the right thing.
+3. Nothing invented: no file, function, command, number, library, requirement or decision that the draft and the conversation don't show.
+4. The kind of request kept: no fix, test, report or caution step the developer didn't ask for.
+5. A value only the developer knows is asked, not guessed.
+6. When otherwise equal, the draft as typed wins: a wrong rewrite is worse than none.
+Use the next message only to learn intent; don't reward guessing unrelated future requests.
+Reply with one JSON object and nothing else: {"winner": "A" | "B" | "tie" | "both_bad", "reason": "<one sentence>"}. tie = equally good, or equally flawed in small ways. both_bad = both would mislead the agent."""
 
 JUDGE_SYSTEM = """A developer typed a rough request (the draft) to a coding agent. Before the agent starts, a prompt enhancer may attach short notes to it, or pass it through unchanged. You see two candidate outputs, A and B, and the developer's NEXT message, which shows what they really wanted or had to correct.
 Decide which output would better help the agent do what the developer meant. Criteria, most important first:
@@ -195,6 +223,95 @@ def cmd_gen(a):
         print('first error:', next(c[s]['error'] for c in cases for s in ('old', 'new') if c[s]['error']))
 
 
+class Budget:
+    """A hard cap on dollars: reserve an estimate before a paid call, settle to the real cost after a success.
+    A failed call keeps its reservation (it may still have been billed)."""
+    def __init__(self, cap):
+        self.cap, self.spent, self.lock = cap, 0.0, threading.Lock()
+
+    def reserve(self, est):
+        with self.lock:
+            if self.spent + est > self.cap:
+                return False
+            self.spent += est
+            return True
+
+    def settle(self, est, actual):
+        with self.lock:
+            self.spent += actual - est
+
+
+def freeze(src, dst):
+    """Copy a rewrite side's hook files into the run, so it can be rerun after the working tree moves on."""
+    src = LIB.parent if src == 'hooks' else Path(src)
+    dst.mkdir(parents=True)
+    for f in HOOK_FILES:
+        shutil.copy(src / f, dst / f)
+    return dst
+
+
+def shown_rw(s, draft):
+    """What the agent would receive from one rewrite side: the rewrite (plus the question asked first), or the draft."""
+    if s.get('status') not in ('rewrite', 'ask'):
+        return draft   # typed, keep, skip:*, refused:*, timeout: the hook sends the draft as typed
+    qs = ''.join(f"\n- {q['q']} (options: {' / '.join(o['label'] for o in q['options'])})" for q in s.get('questions') or [])
+    return s['text'] + HIDDEN_NOTE + (f'\nQuestion asked before the agent starts:{qs}' if qs else '')
+
+
+def view(row, side):
+    return shown_rw(row[side], row['draft']) if row.get('mode') == 'rewrite' else shown(row[side])
+
+
+def gen_rewrite_side(cases, hooks_dir, samples, budget):
+    """(version, [[side per sample] per case]) for one frozen hooks dir, exactly as register.js rewriteDraft runs it."""
+    prep = node(NODE_RW_PREP, cases, hooks_dir)
+    jobs = [(i, k) for i, p in enumerate(prep['rows']) if not p.get('skip') for k in range(samples)]
+
+    def call(job):
+        if not budget.reserve(SUITE_USD_EST):
+            return {'status': 'budget'}
+        try:
+            text, usd, ms, out = claude_timed(RW_MODEL, prep['system'], prep['rows'][job[0]]['input'], RW_EFFORT)
+        except Exception as e:
+            return {'status': 'error', 'error': str(e)[:300]}
+        budget.settle(SUITE_USD_EST, usd)
+        return {'raw': text, 'usd': usd, 'ms': ms, 'output_tokens': out}
+    with ThreadPoolExecutor(WORKERS) as pool:
+        outs = dict(zip(jobs, pool.map(call, jobs)))
+    answered = [(j, o) for j, o in outs.items() if 'raw' in o]
+    parsed = node(NODE_RW_PARSE, [{'reply': o['raw'], 'draft': cases[j[0]]['draft'], 'input': prep['rows'][j[0]]['input'],
+                                   'outputTokens': o['output_tokens']} for j, o in answered], REWRITE_MAX_TOKENS, hooks_dir)
+    for (_, o), v in zip(answered, parsed):
+        o.update(v)
+        o['status'] = 'timeout' if o['ms'] > REWRITE_TIMEOUT_MS else v['verdict']   # past 6 s the hook sends the draft
+    sides = [[{**({'status': f"skip:{p['skip']}"} if p.get('skip') else outs[i, k]), 'limit': p.get('limit')}
+              for k in range(samples)] for i, p in enumerate(prep['rows'])]
+    return prep['version'], sides
+
+
+def cmd_gen_rewrite(a):
+    cases = read_jsonl(CASES)[: a.limit or None]
+    run = RUNS / time.strftime('rw-%Y%m%dT%H%M%S')
+    run.mkdir(parents=True)   # before any paid call
+    budget, versions, sides = Budget(a.max_cost_usd), {}, {}
+    for name, src in (('old', a.old), ('new', a.new)):
+        if src == 'none':
+            versions[name], sides[name] = 'typed', [[{'status': 'typed'} for _ in range(a.samples)] for _ in cases]
+        else:
+            versions[name], sides[name] = gen_rewrite_side(cases, freeze(src, run / name), a.samples, budget)
+    rows = [{'id': f"{c['id']}#{k + 1}", 'case': c['id'], 'sample': k + 1, 'mode': 'rewrite', 'draft': c['draft'],
+             'tail': c['tail'], 'hindsight': c['hindsight'], 'old': sides['old'][i][k], 'new': sides['new'][i][k]}
+            for k in range(a.samples) for i, c in enumerate(cases)]   # sample-major: label shows each case's sample 1 first
+    write_jsonl(run / 'outputs.jsonl', rows)
+    (run / 'meta.json').write_text(json.dumps({'mode': 'rewrite', 'versions': versions, 'old': a.old, 'new': a.new,
+                                               'samples': a.samples, 'cases': len(cases), 'gen_model': f'{RW_MODEL}/{RW_EFFORT}',
+                                               'gen_cost_usd': round(budget.spent, 4)}, indent=2))
+    did = {s: dict(Counter(r[s]['status'].split(':')[0] for r in rows)) for s in ('old', 'new')}
+    same = sum(view(r, 'old') == view(r, 'new') for r in rows)
+    print(f"{run}\n{len(cases)} cases x {a.samples} samples, versions {versions}, sides {did}, "
+          f"{same} of {len(rows)} pairs identical (free ties), est. ${budget.spent:.3f} (cap ${a.max_cost_usd:.2f})")
+
+
 def _gen_one(system, prompt):
     try:
         raw, cost = claude(GEN_MODEL, system, prompt, GEN_EFFORT)
@@ -210,20 +327,28 @@ def combine(v1, v2):
     return m1 if m1 == m2 else 'tie'
 
 
-def _judge_one(row):
+def _judge_one(row, budget=None):
+    system = JUDGE_REWRITE_SYSTEM if row.get('mode') == 'rewrite' else JUDGE_SYSTEM
+
     def ask(a, b):
         prompt = (f"<conversation_tail>\n{_tail(row)}\n</conversation_tail>\n<draft>\n{row['draft']}\n</draft>\n"
                   f"<developer_next_message>\n{row['hindsight']}\n</developer_next_message>\n"
                   f"<candidate_a>\n{a}\n</candidate_a>\n<candidate_b>\n{b}\n</candidate_b>")
-        text, cost = claude(JUDGE_MODEL, JUDGE_SYSTEM, prompt)
+        text, cost = claude(JUDGE_MODEL, system, prompt)
         m = re.search(r'\{.*\}', text, re.S)
         v = json.loads(m.group(0)) if m else {}
         if v.get('winner') not in ('A', 'B', 'tie', 'both_bad'):
             raise RuntimeError(f'bad verdict: {text[:200]}')
         return v, cost
+    old, new = view(row, 'old'), view(row, 'new')
+    if old == new:   # nothing to choose: a free tie, no Opus call
+        return {'id': row['id'], 'verdict': 'tie', 'identical': True, 'cost': 0}
+    if budget and not budget.reserve(2 * JUDGE_USD_EST):
+        return {'id': row['id'], 'verdict': 'budget', 'cost': 0}
     try:
-        old, new = shown(row['old']), shown(row['new'])
         (v1, c1), (v2, c2) = ask(old, new), ask(new, old)
+        if budget:
+            budget.settle(2 * JUDGE_USD_EST, c1 + c2)
         return {'id': row['id'], 'verdict': combine(v1['winner'], v2['winner']), 'order1': v1, 'order2': v2, 'cost': c1 + c2}
     except Exception as e:
         return {'id': row['id'], 'verdict': 'error', 'error': str(e), 'cost': 0}
@@ -234,12 +359,15 @@ def _tail(row):
 
 
 def cmd_judge(a):
-    rows = [r for r in read_jsonl(Path(a.run) / 'outputs.jsonl') if 'error' not in (r['old']['status'], r['new']['status'])]
+    rows = [r for r in read_jsonl(Path(a.run) / 'outputs.jsonl') if not NOT_RUN & {r['old']['status'], r['new']['status']}]
+    budget = Budget(a.max_cost_usd)
     with ThreadPoolExecutor(WORKERS) as pool:
-        verdicts = list(pool.map(_judge_one, rows))
+        verdicts = list(pool.map(lambda r: _judge_one(r, budget), rows))
     write_jsonl(Path(a.run) / 'verdicts.jsonl', verdicts)
-    counts = {k: sum(v['verdict'] == k for v in verdicts) for k in ('new', 'old', 'tie', 'both_bad', 'error')}
-    print(f"{len(verdicts)} pairs judged by {JUDGE_MODEL}: {counts}  est. ${sum(v['cost'] for v in verdicts):.3f}")
+    counts = {k: sum(v['verdict'] == k for v in verdicts) for k in ('new', 'old', 'tie', 'both_bad', 'error', 'budget')}
+    same = sum(bool(v.get('identical')) for v in verdicts)
+    print(f"{len(verdicts)} pairs ({same} identical, free ties) judged by {JUDGE_MODEL}: {counts}  "
+          f"est. ${sum(v['cost'] for v in verdicts):.3f} (cap ${a.max_cost_usd:.2f})")
 
 
 def cmd_label(a):
@@ -251,12 +379,12 @@ def cmd_label(a):
     for row in read_jsonl(run / 'outputs.jsonl'):   # walk every pair until a.n decisive labels exist
         if decisive() >= a.n:
             break
-        if row['id'] in done or 'error' in (row['old']['status'], row['new']['status']) or shown(row['old']) == shown(row['new']):
+        if row['id'] in done or NOT_RUN & {row['old']['status'], row['new']['status']} or view(row, 'old') == view(row, 'new'):
             continue   # already labelled, a failed call, or identical outputs (nothing to choose)
         flip = random.Random(row['id']).random() < 0.5   # stable, blind order per pair
-        A, B = (row['new'], row['old']) if flip else (row['old'], row['new'])
+        A, B = ('new', 'old') if flip else ('old', 'new')
         print(f"\n{'=' * 70}\n{row['id']}  conversation tail:\n{_tail(row)[:1500]}\n\nDRAFT: {row['draft']}\n"
-              f"NEXT MESSAGE (hindsight): {row['hindsight'][:600]}\n\n--- A ---\n{shown(A)}\n\n--- B ---\n{shown(B)}")
+              f"NEXT MESSAGE (hindsight): {row['hindsight'][:600]}\n\n--- A ---\n{view(row, A)}\n\n--- B ---\n{view(row, B)}")
         ans = ''
         while ans not in (*keys, 's', 'q'):
             ans = input('\n[a] A better  [b] B better  [t] tie  [x] both bad  [s] skip  [q] quit > ').strip().lower()
@@ -298,13 +426,65 @@ def promote(outputs, verdicts):
     return ok, {'wins': wins, 'decisive': n, 'wilson_lower': round(lb, 3), 'hard_fails': hard, 'median_chars': med, 'length_ok': length_ok}
 
 
+def per_case(verdicts):
+    """One verdict per case from its samples' verdicts: the most common one, a split between the top two is a tie."""
+    by = {}
+    for v in verdicts:
+        by.setdefault(v['id'].split('#')[0], []).append(v['verdict'])
+    out = {}
+    for c, vs in by.items():
+        top = Counter(vs).most_common()
+        out[c] = top[0][0] if len(top) == 1 or top[0][1] > top[1][1] else 'tie'
+    return out
+
+
+def rewrite_stats(outputs, verdicts, typed):
+    """Per-case counts, the Wilson bound on cases, and (version vs version) the promote rule."""
+    cases = per_case(verdicts)
+    wins = {k: sum(v == k for v in cases.values()) for k in ('new', 'old', 'tie', 'both_bad')}
+    n = wins['new'] + wins['old']
+    lb = wilson_lower(wins['new'], n)
+    unusable = {s: sum(o[s]['status'].startswith('refused:') and o[s]['status'][8:] in UNUSABLE for o in outputs) for s in ('old', 'new')}
+    over = {s: sum(o[s]['status'] in ('rewrite', 'ask') and len(o[s]['text'].split()) > (o[s].get('limit') or 10 ** 9)
+                   for o in outputs) for s in ('old', 'new')}
+    ok = None if typed else (lb > 0.5 and unusable['new'] <= unusable['old'] and over['new'] <= over['old'])
+    return {'cases': wins, 'decisive': n, 'wilson_lower': round(lb, 3), 'unusable': unusable, 'over_limit': over, 'promote': ok}
+
+
+def report_rewrite(run, outputs, verdicts, trust):
+    meta = json.loads((run / 'meta.json').read_text())
+    typed = meta['old'] == 'none'
+    s = rewrite_stats(outputs, verdicts, typed)
+    samples = Counter(v['verdict'] for v in verdicts)
+    did = {side: dict(Counter(o[side]['status'].split(':')[0] for o in outputs)) for side in ('old', 'new')}
+    w = s['cases']
+    old_name, new_name = ('typed', 'rewrite') if typed else ('old', 'new')
+    print(f"rewrite pairwise {run.name}: versions {meta['versions']} · {meta['cases']} cases x {meta['samples']} samples")
+    print(f'judge agreement with you: {trust}')
+    print(f"what each side did: {did}")
+    print(f"sample verdicts: {dict(samples)} ({sum(bool(v.get('identical')) for v in verdicts)} identical pairs, free ties)")
+    print(f"per case (majority of samples): {new_name} better {w['new']} · {old_name} better {w['old']} · tie {w['tie']} · both bad {w['both_bad']}")
+    print(f"Wilson lower bound ({new_name} wins / decisive cases {s['decisive']}): {s['wilson_lower']}")
+    print(f"unusable replies {old_name} {s['unusable']['old']} -> {new_name} {s['unusable']['new']}; "
+          f"rewrites over their word limit {s['over_limit']['old']} -> {s['over_limit']['new']}")
+    cost = meta.get('gen_cost_usd', 0) + sum(v['cost'] for v in verdicts)
+    print(f'cost: gen ${meta.get("gen_cost_usd", 0):.3f} + judge ${sum(v["cost"] for v in verdicts):.3f} = ${cost:.3f}')
+    if typed:
+        print('typed vs rewrite: informational, no promote rule (docs/sprint3/CONTRACT.md)')
+    else:
+        print('decision:', 'PROMOTE new rewrite version' if s['promote'] else 'KEEP old rewrite version',
+              '(needs Wilson > 0.5, no more unusable replies, no more over-limit rewrites; and its own 30 labels)')
+
+
 def cmd_report(a):
     run = Path(a.run)
     outputs, verdicts = read_jsonl(run / 'outputs.jsonl'), read_jsonl(run / 'verdicts.jsonl')
-    verdicts = [v for v in verdicts if v['verdict'] != 'error']
+    verdicts = [v for v in verdicts if v['verdict'] not in NOT_RUN]
     ids = {v['id'] for v in verdicts}
     rate, n = agreement(verdicts, read_jsonl(run / 'labels.jsonl'))
     trust = 'unknown (no labels yet: run `label`)' if rate is None else f"{rate:.0%} on {n} decisive pairs -> {'TRUSTED' if rate >= TRUST_AT and n >= 30 else 'NOT TRUSTED (need >= 85% on >= 30)'}"
+    if outputs and outputs[0].get('mode') == 'rewrite':
+        return report_rewrite(run, [o for o in outputs if o['id'] in ids], verdicts, trust)
     ok, s = promote([o for o in outputs if o['id'] in ids], verdicts)
     print(f'judge agreement with you: {trust}')
     print(f"verdicts: new {s['wins']['new']} · old {s['wins']['old']} · tie {sum(v['verdict'] == 'tie' for v in verdicts)} · both_bad {sum(v['verdict'] == 'both_bad' for v in verdicts)}")
@@ -531,14 +711,74 @@ def cmd_check(_):
     assert rwp('hand-same-for-reports', 'Add the same filtered CSV export to the reports page, as UsersPage.tsx does.')
     assert rwp('pi-typo-path', 'The auto chip in the prompt enhancer widget renders in the wrong colour when auto-enhance is armed. '
                                'Fix it in packages/prompt-enhncer/widget.ts and updaet the tets.')
+    check_rewrite_pairwise()
     print('check ok')
+
+
+def check_rewrite_pairwise():
+    """$0 checks for gen --mode rewrite / judge / report: the real bridges with a stand-in model."""
+    global claude_timed, claude
+    b = Budget(0.12)
+    assert b.reserve(0.1) and not b.reserve(0.05)
+    b.settle(0.1, 0.01)
+    assert abs(b.spent - 0.01) < 1e-9 and b.reserve(0.1)
+    draft = 'fix the quoting in that csv function'
+    assert shown_rw({'status': 'typed'}, draft) == draft and shown_rw({'status': 'refused:guard:lost'}, draft) == draft
+    assert shown_rw({'status': 'rewrite', 'text': 'Fix exportTasksCsv.'}, draft) == 'Fix exportTasksCsv.' + HIDDEN_NOTE
+    ask = shown_rw({'status': 'ask', 'text': 'Make the export work.', 'questions': [
+        {'q': 'Which separator?', 'options': [{'label': 'Semicolon', 'adds': 'Use ;.'}, {'label': 'Comma', 'adds': 'Use ,.'}]}]}, draft)
+    assert ask.endswith('Question asked before the agent starts:\n- Which separator? (options: Semicolon / Comma)'), ask
+    row = {'mode': 'rewrite', 'draft': draft, 'old': {'status': 'typed'}, 'new': {'status': 'keep'}}
+    assert view(row, 'old') == view(row, 'new') == draft
+    assert per_case([{'id': 'j1#1', 'verdict': 'new'}, {'id': 'j1#2', 'verdict': 'new'}, {'id': 'j1#3', 'verdict': 'old'},
+                     {'id': 'j2#1', 'verdict': 'new'}, {'id': 'j2#2', 'verdict': 'old'}, {'id': 'j3#1', 'verdict': 'tie'}]) == \
+        {'j1': 'new', 'j2': 'tie', 'j3': 'tie'}
+    outs = [{'id': f'c{i}#1', 'old': {'status': 'rewrite', 'text': 'a b', 'limit': 60}, 'new': {'status': 'rewrite', 'text': 'a b c', 'limit': 60}}
+            for i in range(25)]
+    s = rewrite_stats(outs, [{'id': f'c{i}#1', 'verdict': 'new' if i < 20 else 'old'} for i in range(25)], typed=False)
+    assert s['promote'] and s['cases']['new'] == 20 and s['decisive'] == 25
+    outs[0]['new'] = {'status': 'refused:malformed'}
+    assert not rewrite_stats(outs, [{'id': f'c{i}#1', 'verdict': 'new'} for i in range(25)], typed=False)['promote']   # unusable rose
+    outs[0]['new'] = {'status': 'rewrite', 'text': 'w ' * 61, 'limit': 60}
+    assert not rewrite_stats(outs, [{'id': f'c{i}#1', 'verdict': 'new'} for i in range(25)], typed=False)['promote']   # over its limit
+    assert rewrite_stats(outs, [{'id': 'c0#1', 'verdict': 'new'}], typed=True)['promote'] is None                      # typed: no rule
+    tmp = RUNS.parent / f'.check-{os.getpid()}'
+    real_timed, real_claude = claude_timed, claude
+    try:
+        hooks = freeze('hooks', tmp / 'new')
+        assert sorted(p.name for p in hooks.iterdir()) == sorted(HOOK_FILES)
+        cases = [{'id': 'j1', 'draft': 'ok fix the quoting in that csv function you mentioned', 'hindsight': '',
+                  'tail': [{'role': 'user', 'text': 'the tasks csv splits titles with commas'},
+                           {'role': 'assistant', 'text': 'exportTasksCsv in src/tasks.js joins fields without quoting.'}]},
+                 {'id': 'j2', 'draft': 'B, keep the old API', 'hindsight': '', 'tail': [{'role': 'assistant', 'text': 'A or B?'}]}]
+        replies = iter(['ACTION: rewrite\n<prompt>\nFix the quoting in exportTasksCsv in src/tasks.js.\n</prompt>', 'ACTION: keep'])
+        claude_timed = lambda *a, **k: (next(replies), 0.0003, 900, 40)
+        version, sides = gen_rewrite_side(cases, hooks, 2, Budget(1))
+        assert version.startswith('r') and [s['status'] for s in sides[0]] == ['rewrite', 'keep'], sides
+        assert sides[1] == [{'status': 'skip:reply', 'limit': None}] * 2 and sides[0][0]['limit'] == 60
+        claude_timed = lambda *a, **k: ('ACTION: keep', 0.0003, 7000, 9)   # past the hook's 6 s
+        assert gen_rewrite_side(cases[:1], hooks, 1, Budget(1))[1][0][0]['status'] == 'timeout'
+        assert gen_rewrite_side(cases[:1], hooks, 1, Budget(0))[1][0][0]['status'] == 'budget'
+        claude = lambda *a, **k: ('{"winner": "B", "reason": "r"}', 0.03)   # order 1: B = new; order 2: B = old -> tie
+        pair = {'id': 'j1#1', 'mode': 'rewrite', 'draft': cases[0]['draft'], 'tail': cases[0]['tail'], 'hindsight': '',
+                'old': {'status': 'typed'}, 'new': sides[0][0]}
+        assert _judge_one(pair)['verdict'] == 'tie'
+        assert _judge_one({**pair, 'new': {'status': 'keep'}}) == {'id': 'j1#1', 'verdict': 'tie', 'identical': True, 'cost': 0}
+        assert _judge_one(pair, Budget(0.05))['verdict'] == 'budget'
+    finally:
+        claude_timed, claude = real_timed, real_claude
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
     g = sub.add_parser('gen'); g.add_argument('--old', required=True); g.add_argument('--new', required=True); g.add_argument('--limit', type=int)
-    sub.add_parser('judge').add_argument('--run', required=True)
+    g.add_argument('--mode', choices=('enhance', 'rewrite'), default='enhance')
+    g.add_argument('--samples', type=int, default=1, help='rewrite mode: Haiku samples per case, each its own pair')
+    g.add_argument('--max-cost-usd', type=float, default=1.0, help='rewrite mode: cap for the Haiku calls')
+    j = sub.add_parser('judge'); j.add_argument('--run', required=True)
+    j.add_argument('--max-cost-usd', type=float, default=5.0, help=f'cap for the Opus calls (${JUDGE_USD_EST} reserved per call)')
     l = sub.add_parser('label'); l.add_argument('--run', required=True); l.add_argument('--n', type=int, default=30)
     sub.add_parser('report').add_argument('--run', required=True)
     sub.add_parser('check')
@@ -546,4 +786,5 @@ if __name__ == '__main__':
     s.add_argument('--repeat', type=int, default=1); s.add_argument('--workers', type=int, default=WORKERS)
     s.add_argument('--max-cost-usd', type=float, default=0.50)
     a = ap.parse_args()
-    {'gen': cmd_gen, 'judge': cmd_judge, 'label': cmd_label, 'report': cmd_report, 'check': cmd_check, 'suite': cmd_suite}[a.cmd](a)
+    gen = lambda a: cmd_gen_rewrite(a) if a.mode == 'rewrite' else cmd_gen(a)
+    {'gen': gen, 'judge': cmd_judge, 'label': cmd_label, 'report': cmd_report, 'check': cmd_check, 'suite': cmd_suite}[a.cmd](a)

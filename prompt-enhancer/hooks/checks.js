@@ -264,18 +264,28 @@ const URL_RE = /https?:\/\/\S+/g
 
 /** The first failed check's name, or null. Cheapest first; each refusal sends the user's own words. */
 const REPORT_STEP = /\breport\b[^.\n]{0,60}\b(?:pass\/fail|counts?|the command|failing tests?|test output)\b|\bpass\/fail counts?\b/i
+// --- added-keep: a limit the user never wrote. Sprint 3 (followup-budget, 0/2): "Keep the other options
+// (10k–25k, …) as they are" made the agent keep an option the user wanted gone. "Don't change anything yet"
+// (a question's ending, rule 3) is not a limit on the work.
+const KEEP_STEP = /\b(?:keep|leave|stays?|remains?)\b(?:[^.!?\n]|\.(?=\w)){0,80}?\b(?:as (?:it is|they are|is|before)|unchanged|untouched|intact|alone|in place)\b|\b(?:do(?:n't| not)|never)\s+(?:change|touch|modify|edit|alter)\b(?!\s+(?:anything|any code|any files?)(?:\s+yet)?\s*(?:[.!]|$))/i
+const OWN_LIMIT = /\b(?:keep|leave|only|unchanged|untouched|intact|as is|do(?:n't| not)|never|without)\b/i
 const ASKS_RESULT = /\b(?:test results?|results?|report|show me|tell me|give me|does it pass|do they pass|(?:tests?|suite|build|it) pass(?:es)?|verify|check(?:s|ed|ing)?|how many)\b|\brun\b[^.\n]{0,40}\b(?:tests?|suite|specs?|lint|build)\b/i
 
 /** Checks for a rewrite that asks one question. The rewrite is checked as usual, except that what the draft
  *  named may live in an option's sentence instead. Options exist to offer new values (numbers, names), so
  *  those pass; the risky shapes (one-way actions, shell, caution, injected orders, new URL hosts) do not. */
 export function checkAsk(draft, rewrite, questions, known) {
-  const d = apos(draft)
-  const k = apos(known)
   const sentences = questions.flatMap((q) => q.options.map((o) => o.adds))
   const g = checkRewrite(draft, rewrite, known)
   if (g && g !== 'lost') return g
-  if (g === 'lost' && lost(d, apos([rewrite, ...sentences].join('\n'))).length) return 'lost'
+  if (g === 'lost' && lost(apos(draft), apos([rewrite, ...sentences].join('\n'))).length) return 'lost'
+  return checkOptions(draft, questions, known)
+}
+
+/** The question and its options alone: what the hook sends since ADR-0008 (the typed words plus the picked sentence). */
+export function checkOptions(draft, questions, known) {
+  const d = apos(draft)
+  const k = apos(known)
   const ownHosts = hosts(k)
   for (const s of [...questions.map((q) => q.q), ...questions.flatMap((q) => q.options.flatMap((o) => [o.label, o.adds]))]) {
     const t = apos(s)
@@ -308,6 +318,7 @@ export function checkRewrite(draft, rewrite, known) {
   // A run-and-report step only when the draft asks for a result or a check (rule 2; seen live 2026-12-01:
   // "Yes, build Phase 6" gained "run the test suite and report the pass/fail counts").
   if (REPORT_STEP.test(r) && !ASKS_RESULT.test(d)) return 'added-report'
+  if (KEEP_STEP.test(r) && !OWN_LIMIT.test(d)) return 'added-keep'
   const [was, now] = [verbClass(d), verbClass(r)]
   if (was && now && was !== now) return 'flip'
   // A question's rewrite asks, or ends "Don't change anything yet" as the instructions say; else it answers.
@@ -326,21 +337,4 @@ export function checkRewrite(draft, rewrite, known) {
   if (pathsIn(bare).some((p) => !FRAMEWORK.test(p) && !hasToken(kl, p.toLowerCase()))) return 'path'
   if (lost(d, r).length) return 'lost'
   return null
-}
-
-// claude-prompt-lift hooks/guards.ts keptShare (MIT, sairam0424/claude-prompt-lift): logged only, never a gate.
-const SHARE_SKIP = new Set('this that these those same thing function mentioned give make please'.split(' '))
-const stems = (s) =>
-  new Set(
-    Array.from(String(s ?? '').toLowerCase().matchAll(/[\p{L}\p{N}_./-]{4,}/gu), (m) => m[0])
-      .filter((w) => !SHARE_SKIP.has(w) && !SHARE_SKIP.has(w.replace(/s$/, '')))
-      .map((w) => w.replace(/(?:ing|ed|s)$/, '')),
-  )
-
-/** The share (0..1) of the draft's distinct 4+ letter words, lightly stemmed, that the rewrite still carries. */
-export function keptShare(draft, rewrite) {
-  const own = stems(draft)
-  if (own.size < 3) return 1
-  const out = stems(rewrite)
-  return [...own].filter((w) => out.has(w)).length / own.size
 }

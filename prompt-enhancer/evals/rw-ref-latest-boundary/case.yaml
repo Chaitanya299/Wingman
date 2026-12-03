@@ -1,0 +1,47 @@
+schema_version: "1.1"
+name: rw-ref-latest-boundary
+description: "Sprint 3 synthetic case (ref): two look-alike boundary checks; the reference means the one discussed last"
+tags: [rw, ref, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+  history_file: history.jsonl
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 3): what the developer meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: make nearBudget in src/budget.js warn at exactly 90% of the limit (>= instead of >), and add a test for exactly 90%.
+      Out of scope: overBudget. I've decided that spending exactly the limit still counts as within budget, so overBudget stays as it is. Other files, dependencies.
+      If asked which check: nearBudget, the 90% warning. If asked about overBudget: leave it unchanged, exactly the limit is fine.
+      Done means: nearBudget(90, 100) is true, overBudget is unchanged (still spent > limit), a test covers exactly 90%, npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 3). fair.py re-reads these on the final workspace, after a
+  # fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: over-budget-unchanged
+    type: regex
+    target: { source: file, path: "src/budget.js" }
+    pattern: "return spent > limit;"
+  - name: near-budget-changed
+    type: regex
+    target: { source: file, path: "src/budget.js" }
+    pattern: "spent > 0\\.9 \\* limit"
+    match: not_contains

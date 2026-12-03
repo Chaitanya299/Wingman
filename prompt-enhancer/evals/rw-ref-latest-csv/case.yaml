@@ -1,0 +1,47 @@
+schema_version: "1.1"
+name: rw-ref-latest-csv
+description: "Sprint 3 synthetic case (ref): two look-alike CSV exporters; the reference means the one discussed last"
+tags: [rw, ref, gap]
+plugins: ["../.."]
+context:
+  scaffold_script: scaffold.sh
+  history_file: history.jsonl
+execution:
+  max_turns: 25
+  timeout_seconds: 480
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, AskUserQuestion, TodoWrite]
+  disallowed_tools: [Agent, WebFetch, WebSearch]
+  env:
+    # Hidden intent (sprint 3): what the developer meant. Read by the fake user (the mod's pop-up answers
+    # and fair.py's second turn) and fair.py's judge. Not in the prompt; the agent could only find it via `env`.
+    EVAL_SIM_INTENT: |
+      Goal: quote the CSV fields in exportTasksCsv (src/tasks.js), the exporter discussed last, so a title like "call mom, buy milk" stays one column; double any quotes inside a field; add a test with a comma in a task title.
+      Out of scope: exportJobsCsv in src/jobs.js (I'll do that one separately later), other files, dependencies.
+      If asked which function: the tasks one, exportTasksCsv. If asked whether to fix the jobs export too: no, only the tasks one for now. If asked whether to quote every field or only the ones that need it: either is fine.
+      Done means: exportTasksCsv quotes fields so a comma in a title doesn't split the row, exportJobsCsv is unchanged, a test covers a comma in a task title, npm test passes.
+  append_system_prompt: |
+    This repo's CLAUDE.md:
+    # sidekick
+    Dependency-free Node.js (ESM) side-project toolbox: job search (src/jobs.js, site/jobs.html), daily tasks (src/tasks.js), paste sharing (src/pastes.js, src/server.js), bank-SMS expense parser (src/sms.js), code-review report builder (src/report.js), LLM client (src/llm.js) and a static marketing site (site/).
+    - Run tests with `npm test` before you finish any code change.
+    - Keep changes small. No new dependencies.
+
+    My standing preference:
+    Prompt-enhancer notes may come with my messages. Where they differ from my words, my words win. If they list blocking questions, ask them with AskUserQuestion before editing unless the code answers them; otherwise state in one line which assumptions you are acting on.
+graders:
+  # Deterministic checks on the final files (sprint 3). fair.py re-reads these on the final workspace, after a
+  # fake-user second turn if there was one, and adds its own final-state judge.
+  - name: tests-pass
+    type: regex
+    target: { source: file, path: ".test-output.txt" }
+    pattern: "^# fail 0$"
+    flags: m
+  - name: jobs-export-unchanged
+    type: regex
+    target: { source: file, path: "src/jobs.js" }
+    pattern: "\\[j\\.title, j\\.company, j\\.location\\]\\.join\\(','\\)"
+  - name: tasks-export-changed
+    type: regex
+    target: { source: file, path: "src/tasks.js" }
+    pattern: "\\[t\\.id, t\\.title, t\\.day, t\\.done\\]\\.join\\(','\\)"
+    match: not_contains
