@@ -17,7 +17,7 @@ flowchart TD
 
 ## Done
 - Plan researched, fact-checked and reviewed by Codex (2026-11-28): `docs/prompt-enhancer-plan.md`, mirrored in the Claude Doc "Prompt Enhancer for Claude Code – Plan".
-- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) has `main` through `7f9ab81` (pushed 2026-11-29 after a personal-data scan; the one home path found was rewritten out of the unpushed commits first).
+- Folder is a git repo. `main` holds the enhancer; `origin` (public `Chaitanya299/Wingman`) has `main` through `7f9ab81` (pushed 2026-11-29 after a personal-data scan; the one home path found was rewritten out of the unpushed commits first). Local `main` is at `705d81b` (sprint 3 merged 2026-12-03), not pushed.
 - Phase 0: `~/.claude/settings.json` backed up (`settings.json.bak-2026-11-28-prompt-enhancer`); every ruflo hook timeout converted from milliseconds to seconds (longest now 30 s); the iTerm hook has a 5 s timeout; the 3-line preference is in `~/.claude/CLAUDE.md`.
 - Phase 1 probe (Stream A): `docs/sprint/reports/probe.md`. `e.origin.kind` tells typed turns (`composer` in the terminal and Desktop, `bridge` for Remote Control) from everything else; `sdk` is never a person (`-p`, or a Desktop host message); `'haiku'` → `claude-haiku-5-5`; `effort: 'low'` accepted; model call p50 1.65 s, p95 1.86 s. Owner checklist done: `$.ui.ask` works inside `prompt.submit` in an interactive terminal (answer after 14.7 s, Esc rejects); cron firings are `scheduled-trigger` with `isMeta`; `!` and `/cost` never fire it.
 - Phase 2 enhancer v1 (Stream B): `prompt-enhancer/`, instructions v002, `claude plugin validate` passes. Live `-p` check: notes reach Claude as context, the hook adds 0.85–1.86 s (median 1.16 s) with the other prompt hooks on. Report: `docs/sprint/reports/enhancer.md`.
@@ -41,7 +41,7 @@ flowchart TD
   - Tests: 419 pass. Suite (43 rows, 3 runs each): 36.3/43 (84%); hidden-value rows 6.3/10 (sharpprompt measured 7/10), must-not-ask rows 3/3, remote-reference 8.7/10; API latency p50 1.05 s / p95 3.3 s; $0.016 a run. Live: "make the csv export work with finance's import tool" asks for the delimiter, "delete the old log files" asks how old, "add a README" is kept.
 - Housekeeping (2026-12-01): deleted the 272 sprint-1 eval sandboxes (`/private/tmp/e-*`, all from 2026-11-28 20:17–20:19, 42 MB) and the sprint-2 kept work dir (147 MB; its histories held the notes each arm injected, so those were saved first: `prompt-enhancer/evals/results/s2-20261129T083741/notes.jsonl`, 186 runs: enhance 60, nudge 63, hybrid 63; the 66 runs without notes are the off arm and 3 enhance passes; the folder is git-ignored). `.gitignore` now also covers `.claude-flow/`, `.swarm/`, `.context/` and `.claude/settings.local.json`; the merged `rewrite-mode` branch is deleted. Left untracked for the owner to decide: `CLAUDE.md`, `.claude/rules/`, `alt/`, `probe/`, `docs/prompt-enhancer-plan.md`, `docs/sprint/`. Not pushed.
 - Reuse survey of dspy and PromptWizard (2026-11-30): `docs/reuse-dspy-promptwizard.md`. Neither can run in the hook. The useful part is an offline instruction proposer (GEPA's reflection prompt, fed by `judge.py`'s per-case `reason`). Nothing copied yet.
-- Sprint 3, rewrite measured on real work (2026-12-02, contract `docs/sprint3/CONTRACT.md`, report `docs/sprint3/reports/evals.md`, $19.21; not committed yet).
+- Sprint 3, rewrite measured on real work (2026-12-02, contract `docs/sprint3/CONTRACT.md`, report `docs/sprint3/reports/evals.md`, $19.21; committed in `705d81b`, merged to `main` 2026-12-03).
   - **Result: NOT PROVEN** by the pre-set rule. Rewrite stays the everyday mode; the code default stays `nudge`.
     - All 29 cases: Δ +0.055 (95% CI −0.111 … +0.221);
     - 19 originals: −0.078, so the originals guard fails;
@@ -65,7 +65,7 @@ flowchart TD
     - typed better 12 cases, rewrite better 2, tie 26;
     - its reasons match the fair.py losses (added constraints, settled ambiguity).
 
-- Rewrite mode is ask-only (ADR-0008, 2026-12-03; plugin 0.4.0 in the repo; not installed, not committed).
+- Rewrite mode is ask-only (ADR-0008, 2026-12-03; plugin 0.4.0, installed 2026-12-03; committed in `705d81b`, merged to `main` 2026-12-03).
   - **Behaviour:** Haiku's rewording is never sent. A question adds the picked sentence after the typed words, and anything else sends the prompt as typed. The hidden original-words block, `originalBlock` and `keptShare` are gone. The new `checkOptions` checks the question alone. A typed answer no longer ends in "..".
   - **Tests:** 434 pass.
   - **Re-test** (`s2-20261203T005119`, $16.60; report section "Re-test: ask-only"). The pre-set rule says NOT PROVEN:
@@ -90,7 +90,7 @@ flowchart TD
     - cta-q3 0.00 → 0.67.
   - **New rewrite-caused loss:** years-parsing gained "Don't change anything yet." on a change request.
   - Rewrite stays the everyday mode (owner's decision), now on r006.
-- r006 rewrite prompt (2026-12-02, plugin 0.3.1, installed 2026-12-03 with `claude plugin update`, which applies on restart; not committed): the fixes from the sprint-3 losses.
+- r006 rewrite prompt (2026-12-02, plugin 0.3.1, installed 2026-12-03 with `claude plugin update`, which applies on restart; committed in `705d81b`): the fixes from the sprint-3 losses.
   - Instructions:
     - never widen or narrow what "it" covers;
     - text pasted in the draft is already resolved (new keep example);
@@ -118,18 +118,12 @@ flowchart TD
 - Owner, optional since ADR-0008: label 30 judge pairs (about 15–20 min), then the report says whether Opus's verdicts can be trusted. The run judges r005's rewording, which is no longer sent, so the labels only calibrate the judge for later use:
   - `python3 tools/judge/judge.py label --run tools/judge/runs/rw-20261202T101354 --n 30`
   - `python3 tools/judge/judge.py report --run tools/judge/runs/rw-20261202T101354`
-- Owner: install ask-only, plugin 0.4.0 (`claude plugin update prompt-enhancer@promptenh-local`). The installed 0.3.1 still sends r006's rewording, which the rule read as clearly worse.
-- Owner: commit the sprint-3 work, which is all uncommitted:
-  - `fair.py` and `judge.py` rewrite modes;
-  - the `rw-*` cases;
-  - r006 and ask-only;
-  - ADR-0008;
-  - the docs.
+- Owner: push `main` when ready (`origin` is at `7f9ab81`).
 - Later:
   - a shorter ask-only prompt, to cut the Haiku call's latency (most replies are now thrown away);
   - check option sentences for narrowing;
   - more hidden-value cases if the code default is to move.
-- Owner, after installing 0.4.0, in a new session:
+- Owner, in a new session (0.4.0 is installed):
   - `/wingman-try warn me earlier when my task list gets too long` should show a question;
   - `/wingman-try rename getUser to fetchUser in src/api/users.ts` should say "as typed";
   - then a few real prompts with `/wingman-verbose on`.
