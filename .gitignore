@@ -5,3 +5,6 @@ __pycache__/
 .swarm/
 .context/
 .claude/settings.local.json
+# owner's local folders, never committed
+/alt/
+/probe/
