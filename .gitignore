@@ -4,8 +4,9 @@ __pycache__/
 .claude-flow/
 .swarm/
 .context/
-.claude/settings.local.json
-# owner's local folders, never committed
+# owner's local files and folders, never committed
+/.claude/
+/CLAUDE.md
 /alt/
 /probe/
 /docs/sprint/
