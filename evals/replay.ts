@@ -642,6 +642,12 @@ export function repoSnapshot(repo: string): string {
 }
 
 // ---- Command line ----
+/** The --claude words. Runs start inside a worktree, so a relative path in the command ("bun evals/fake-claude.ts") is
+ *  made absolute; only a word with a `/` is a path. A bare name (`claude`, `bun`) is left for PATH lookup, even when a
+ *  file or folder of that name sits in the current folder (the repo root has a claude/ folder). */
+export function claudeCommand(s: string): string[] {
+  return s.split(' ').filter(Boolean).map((a) => (a.includes('/') && existsSync(a) ? resolve(a) : a))
+}
 function arg(argv: string[], k: string, d?: string) { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d }
 
 /** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments, 3 stopped by a usage limit. */
@@ -682,8 +688,7 @@ export async function main(argv: string[]) {
   }
   const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
   const out = resolve(arg(argv, '--out', join(import.meta.dir, 'runs', stamp))!)
-  // Runs start inside a worktree, so a relative file in the command ("bun evals/fake-claude.ts") is made absolute.
-  const claude = (arg(argv, '--claude', 'claude')!).split(' ').filter(Boolean).map((a) => (existsSync(a) ? resolve(a) : a))
+  const claude = claudeCommand(arg(argv, '--claude', 'claude')!)
   const runs = Number(arg(argv, '--runs', '3'))
   const jobs = Number(arg(argv, '-j', '1'))
   const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp() }

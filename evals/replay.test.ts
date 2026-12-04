@@ -237,6 +237,36 @@ test('no ps on the PATH: the walk notes nothing and throws nothing; the run stil
   expect(worktreeCount()).toBe(0)
 })
 
+test('default --claude from a folder holding a claude/ folder runs the bare `claude` from PATH, not that folder', async () => {
+  // The repo root has a claude/ folder. PATH here holds only a stub `claude` (the fake) and the tools a run needs, so the
+  // real CLI can never be found.
+  const here = join(tmp, 'has-claude-dir')
+  mkdirSync(join(here, 'claude'), { recursive: true })
+  const bin = join(tmp, 'bin-stub-claude')
+  mkdirSync(bin, { recursive: true })
+  for (const t of ['git', 'sh', 'bash', 'ps']) symlinkSync(Bun.which(t)!, join(bin, t))
+  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec ${FAKE.map((a) => `'${a}'`).join(' ')} "$@"\n`, { mode: 0o755 })
+  const log = join(tmp, 'fake-default.log')
+  const out = join(tmp, 'out-default')
+  const f = promptsFile('default.jsonl', [prompt('d', 'true')])
+  const [cwd, path] = [process.cwd(), process.env.PATH]
+  process.chdir(here)
+  process.env.PATH = bin
+  try {
+    const code = await withFake({ FAKE_CLAUDE_LOG: log }, () =>
+      main(['--prompts', f, '--cases', cases, '--worktrees', wt, '--runs', '1', '--max-cost-usd', '10', '--out', out]))
+    expect(code).toBe(0)
+  } finally {
+    process.chdir(cwd)
+    process.env.PATH = path
+  }
+  expect(JSON.parse(readFileSync(join(out, 'meta.json'), 'utf8')).claude).toEqual(['claude'])
+  const rows = readFileSync(join(out, 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  expect(rows.map((r) => [r.status, r.success])).toEqual([['ok', true]])
+  expect(logLines(log).length).toBe(1)   // the stub ran
+  expect(worktreeCount()).toBe(0)
+})
+
 test('no home path in a tracked evals file (paths and plugin names are read at run time)', () => {
   for (const f of ['replay.ts', 'replay.test.ts', 'fake-claude.ts', 'extract.ts', 'copy-hidden.sh']) {
     expect(readFileSync(join(import.meta.dir, f), 'utf8')).not.toContain(homedir())
