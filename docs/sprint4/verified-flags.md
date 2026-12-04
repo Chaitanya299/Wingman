@@ -46,8 +46,8 @@ Listed by file and heading. Nothing was edited; the lead or the owner of each fi
 
 ## Not settled by the docs (carry forward)
 
-- Real CLI `--output-format json` sample (field list is from the SDK type; needs one metered run).
+- Real CLI `--output-format json` sample (field list is from the SDK type; needs one metered run). Partly settled 2026-12-05 by the P1-3 smoke run (2.1.332, `stream-json --verbose`, log `evals/runs/p1-3-smoke.txt`, git-ignored): the driver parsed `session_id`, `total_cost_usd`, `modelUsage` (camelCase: `costUSD`, `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`) and `permission_denials` from the real result. **`modelUsage` is cumulative on `--resume`**, like `total_cost_usd`: turn 2's map repeated turn 1's Sonnet entry unchanged.
 - Whether `--system-prompt` is honoured under `--safe-mode`.
-- Whether `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS` behaves identically in `-p` (docs name `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS` for non-interactive mode).
+- Whether `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS` behaves identically in `-p` (docs name `CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS` for non-interactive mode). Settled 2026-12-05 by the P1-3 smoke run: with the variable set to `1`, the `-p` init event listed no Explore or Plan agent. The same run showed `--effort low` accepted on Haiku and `apiKeySource: "none"` (plan sign-in).
 - A one-sentence doc statement that `/skill` works in `-p` for a skill with `disable-model-invocation: true`.
 - Which variables mark a desktop-app start (undocumented; observed only).

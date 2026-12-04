@@ -47,8 +47,9 @@ export interface PermissionDenial {
 }
 
 /**
- * What `claude -p --output-format json` prints (verified-flags row 2). The field list comes from the
- * Agent SDK result type; replace this note once a real run's output is recorded.
+ * What `claude -p --output-format json` prints (verified-flags row 2), also the last `stream-json` event.
+ * The field list comes from the Agent SDK result type; the P1-3 smoke run (2026-12-05, 2.1.332) parsed
+ * session_id, total_cost_usd, modelUsage and permission_denials from a real result.
  */
 export interface ClaudeJsonResult {
   type: "result";
@@ -98,7 +99,11 @@ export interface TurnResult {
   turn_cost_usd: number;
   /** The session so far, as Claude Code reports it. */
   total_cost_usd: number;
-  /** Per model, cache read and write included (`cacheReadInputTokens`, `cacheCreationInputTokens`). */
+  /**
+   * Per model, cache read and write included (`cacheReadInputTokens`, `cacheCreationInputTokens`).
+   * Session-wide on `--resume`, like `total_cost_usd` (seen in the P1-3 smoke run): a turn's own figures
+   * are this minus the previous turn's, per model.
+   */
   model_usage: Record<string, ModelUsage>;
   /** Non-empty means a tool was denied; `wingman` offers to rerun with it allowed. */
   permission_denials: PermissionDenial[];

@@ -82,22 +82,23 @@ Plain `claude` keeps working as before, with the plugin.
 ### Stage B driver: one headless run per turn
 
 ```bash
-# First turn of a task: no session yet
-claude -p "$REWRITTEN_PROMPT" \
+# First turn of a task: no session yet. The prompt goes on stdin, so it never shows in `ps`.
+printf '%s' "$REWRITTEN_PROMPT" | claude -p \
   --model sonnet --effort medium \
   --permission-mode acceptEdits \
   --allowedTools "Bash(npm test *)" \
   --max-budget-usd 2 \
-  --output-format json
+  --output-format stream-json --verbose
 
 # Later turns: resume the same session; --model applies from this turn on
-claude -p "$REWRITTEN_PROMPT" --resume "$SESSION_ID" \
+printf '%s' "$REWRITTEN_PROMPT" | claude -p --resume "$SESSION_ID" \
   --model opus --effort high \
   --permission-mode acceptEdits \
-  --output-format json
+  --max-budget-usd 2 \
+  --output-format stream-json --verbose
 ```
 
-The JSON result carries the answer, the session id for the next turn and the total cost. Field names are in `docs/sprint4/verified-flags.md` row 2: `usage` is snake_case (`cache_read_input_tokens`), `modelUsage[model]` is camelCase (`cacheReadInputTokens`, `costUSD`). On a resume `total_cost_usd` is the whole session's total, so a turn's cost is the new total minus the previous one. `modelUsage` counts subagents; `usage` does not. Five points shape the driver:
+The driver reads `stream-json` (which needs `--verbose`, verified-flags row 1) so the first event gives the start-up time; the last event is the same `result` object `--output-format json` prints. The result carries the answer, the session id for the next turn and the total cost. Field names are in `docs/sprint4/verified-flags.md` row 2: `usage` is snake_case (`cache_read_input_tokens`), `modelUsage[model]` is camelCase (`cacheReadInputTokens`, `costUSD`). On a resume `total_cost_usd` is the whole session's total, so a turn's cost is the new total minus the previous one. `modelUsage` counts subagents; `usage` does not. Five points shape the driver:
 
 - **Signed in, no key.** Runs use the Claude Code sign-in already on the machine. `wingman` removes any `ANTHROPIC_API_KEY` from the environment of the runs it starts, because headless mode always uses a key when one is present. `--bare` would also ignore `CLAUDE_CODE_OAUTH_TOKEN`. On 4 December 2026 no key was set in the developer's shell. For a machine without a browser, `claude setup-token` creates a one-year token tied to the plan.
 - **The plugin stays out.** The run's environment follows the `child_env()` rule above.
