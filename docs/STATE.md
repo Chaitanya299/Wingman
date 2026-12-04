@@ -111,15 +111,22 @@ flowchart TD
     - followup-skipped-types keeps "files with their types";
     - cta-q3 is kept as typed 2 of 3 times (r005 rewrote it 3 of 3 times in the eval; 1 of 3 here still rewrites the whole line).
 
+- r007, ask or keep (2026-12-04, plugin 0.5.0; committed in `f3dc484`, fast-forwarded into `main` 2026-12-04; not installed, not pushed).
+  - **Why:** the hook's delay was about 0.66 s plus about 4.6 ms per output token, and r006 wrote a full rewording that ask-only then threw away (58 of 90 calls in the sprint-3 re-test).
+  - **Behaviour:** Haiku replies only `ACTION: keep`, or `ACTION: ask` plus one `Q:` line with options written as `label => sentence`. `REWRITE_INSTRUCTIONS` r007 is 3.4K characters (was 7.5K). Reply cap 1,200 → 600 tokens. A value the conversation shows is settled; of two look-alike targets the draft means the most recent one; no git questions.
+  - **Suite** (43 rows × 3 runs, $0.07; r007 was tuned on these rows, so optimistic): r006 39.33/43 → r007 41.33/43; hidden-value rows 6.33 → 9.67/10; remote-reference rows 10/10 → 8.67/10 (asked "which of the two" 4 times in 30). API latency p50 / p95 1.22 s / 3.48 s → 0.70 s / 1.17 s; output tokens p50 133 → 9. Runs `tools/judge/runs/suite-20261204T072339Z` (r006) and `suite-20261204T072728Z` (r007).
+  - **Real-work re-test** (`s2-20261204T130145`, $16.68; report section "Re-test: r007"): all +0.088, originals +0.016, `rw-*` +0.231. Rule: NOT PROVEN; the install rule says 0.5.0 replaces 0.4.0. Asked in 9 of 90 runs, all on the hidden-value cases (+0.85 a run).
+  - **Checks:** 419 plugin tests pass; `judge.py check` and `fair.py check` pass. `judge.py suite` now scores as the ask-only hook behaves, for any `--hooks` dir and `--max-tokens`.
+
 ## In progress
-- Nothing running.
+- Sprint 4, Wingman Stage B (owner, 2026-12-04): a `wingman` entry point that runs Claude Code headless, built in this folder beside the plugin and reusing its code. Plan and build prompts in `docs/sprint4/` (not yet committed), rewritten on 2026-12-04 to match this folder. The test project `~/jarvis` became a git repo that day (`a17158a`). The 11 build subagents are in `.claude/agents/` (git-ignored). Waiting on the owner's go for P0-1; the build runs on a `sprint4-stage-b` branch.
 
 ## Next up
 - Owner, optional since ADR-0008: label 30 judge pairs (about 15–20 min), then the report says whether Opus's verdicts can be trusted. The run judges r005's rewording, which is no longer sent, so the labels only calibrate the judge for later use:
   - `python3 tools/judge/judge.py label --run tools/judge/runs/rw-20261202T101354 --n 30`
   - `python3 tools/judge/judge.py report --run tools/judge/runs/rw-20261202T101354`
+- Owner: install 0.5.0 (`claude plugin update prompt-enhancer@promptenh-local`, applies on restart), then the live `/wingman-try` check, and compare `latency_ms` in the store before and after. Open question: is about 0.7 s acceptable, or add a free pre-filter (no call on prompts that plainly need no question) and a 2 s timeout?
 - Later:
-  - a shorter ask-only prompt, to cut the Haiku call's latency (most replies are now thrown away);
   - check option sentences for narrowing;
   - more hidden-value cases if the code default is to move.
 - Owner, in a new session (0.4.0 is installed):
@@ -142,7 +149,7 @@ flowchart TD
 - Nudge alone doesn't beat no plugin in the fair eval (Δ −0.010): the default rests on the pre-set rule, not a measured gain.
 - The eval fake user sometimes volunteers extra intent detail in its answers.
 - The installed plugin is a cache copy (`~/.claude/plugins/cache/promptenh-local/prompt-enhancer/<version>`): repo edits reach everyday sessions only after a version bump and `claude plugin update prompt-enhancer@promptenh-local`. The 0.1.0 copy lacked `hybrid`, yet the owner saw hybrid questions, so which copy each surface loads is not settled; `/wingman-try` exists only from 0.2.0 on.
-- Rewrite mode: every typed prompt still pays one Haiku call (about 1–1.5 s), even though ask-only throws most replies away. On agent outcomes (sprint 3), rewording without a question lowered scores on the original cases (about −0.2 a run with r005 and r006), so since ADR-0008 it is never sent; questions raise scores. The judge suite still grades rewrite texts that are no longer sent.
+- Rewrite mode: every typed prompt still pays one Haiku call. With 0.4.0 (installed) that is about 1–1.5 s, because it writes a rewording ask-only throws away; r007 (0.5.0, merged, not installed) replies keep or ask only, about 0.7 s at the median. On agent outcomes (sprint 3), rewording without a question lowered scores on the original cases (about −0.2 a run with r005 and r006), so since ADR-0008 it is never sent; questions raise scores. The judge suite still grades rewrite texts that are no longer sent.
 - Rewrite r003 still names both look-alike functions in some remote-reference cases; checks.js refuses some of those (original sent), others pass through.
 - Hybrid's questions are generic: `ASK_INSTRUCTIONS` allows only blocking-gap questions, so a broad build request gets one scope question.
 - Hybrid asks unrelated questions on almost every turn (owner, 2026-11-30: "very annoying"). Not yet investigated; switch back with `PROMPT_ENHANCER_MODE` in `~/.claude/settings.json` if it gets in the way.
