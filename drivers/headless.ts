@@ -213,12 +213,17 @@ export async function runTurn(req: TurnRequest, opts: RunOptions): Promise<TurnO
       take(buf);
     })();
     const timedOut = after(timeout_ms, "timeout" as const);
-    // Until the result event, stdout's end, or the timeout.
-    const first = await Promise.race([read, timedOut]);
+    // Until the result event, stdout's end, or the timeout. Once the process has exited, the reader gets
+    // EXIT_GRACE_MS more for what is still in the pipe; after that stdout counts as ended, even if a child of the run
+    // still holds it open. (`ended`: no new timer once the turn is over.)
+    const exitedThenGrace = p.exited.then(() => (ended ? undefined : Promise.race([read, after(EXIT_GRACE_MS, "grace")])));
+    const first = await Promise.race([read, exitedThenGrace, timedOut]);
 
     const r = seen.result;
     if (!r) {
-      const exit_code = first === "timeout" ? "timeout" : await Promise.race([p.exited, timedOut]);
+      // A run that exited on its own is a process failure, even if the timeout came first while stdout was held open.
+      const gone = p.exitCode !== null || p.signalCode !== null;
+      const exit_code = gone ? await p.exited : first === "timeout" ? "timeout" : await Promise.race([p.exited, timedOut]);
       if (exit_code === "timeout") return fail({ kind: "timeout", after_ms: timeout_ms });
       end(); // before reading stderr: a child the run left behind may still hold it open
       const text = await Promise.race([stderr, after(EXIT_GRACE_MS, "")]);

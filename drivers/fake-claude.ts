@@ -4,6 +4,7 @@
 //   deny          success with one permission denial
 //   budget        error_max_budget_usd, exit 1          fail    error_during_execution, exit 1
 //   crash         "boom" on stderr, exit 2, no events    silent  init event only, exit 0, no result
+//   quit          exit 1, no output at all
 //   hang          init event, then waits a minute       linger  success, then waits a minute (a hung teardown)
 //   slow          waits 300 ms before the first event and 300 ms more before the result
 // FAKE_PIDS=<file>: start a grandchild (`sleep 97`) and write "<own pid> <grandchild pid>" there first, so tests can
@@ -20,11 +21,14 @@ const model = `claude-${at("--model") ?? "default"}-fake`;
 const say = (o: unknown) => process.stdout.write(JSON.stringify(o) + "\n");
 
 if (process.env.FAKE_PIDS) {
-  // Left behind when the fake exits (unref). With crash it also holds the run's stderr open, as a stray child might.
-  const child = Bun.spawn(["/bin/sleep", "97"], { stdio: ["ignore", "ignore", word === "crash" ? "inherit" : "ignore"] });
+  // Left behind when the fake exits (unref). FAKE_HOLD=stdout or stderr: it also holds that stream of the run open,
+  // as a stray child might.
+  const hold = (s: string) => (process.env.FAKE_HOLD === s ? "inherit" : "ignore");
+  const child = Bun.spawn(["/bin/sleep", "97"], { stdio: ["ignore", hold("stdout"), hold("stderr")] });
   child.unref();
   await Bun.write(process.env.FAKE_PIDS, `${process.pid} ${child.pid}`);
 }
+if (word === "quit") process.exit(1); // no output at all
 if (word === "slow") await Bun.sleep(300);
 if (word === "crash") {
   process.stderr.write("fake claude: boom\n");

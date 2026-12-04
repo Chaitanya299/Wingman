@@ -190,9 +190,45 @@ test("a child that keeps stderr open after a crash does not hold the failure unt
   try {
     const pids = join(dir, "pids");
     const t0 = performance.now();
-    expect(await run(req({ prompt: "crash" }), { timeout_ms: 60_000, env: { ...parentEnv, FAKE_PIDS: pids } }))
+    expect(await run(req({ prompt: "crash" }), { timeout_ms: 60_000, env: { ...parentEnv, FAKE_PIDS: pids, FAKE_HOLD: "stderr" } }))
       .toEqual({ ok: false, error: { kind: "process", exit_code: 2, stderr: "fake claude: boom\n" } });
     expect(performance.now() - t0).toBeLessThan(3000);
+    expect(await leftOf(await pidsIn(pids))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a child that keeps stdout open after an exit with no result: kind process after the grace, not a timeout", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wingman-pids-"));
+  try {
+    const pids = join(dir, "pids");
+    const t0 = performance.now();
+    expect(await run(req({ prompt: "quit" }), { timeout_ms: 60_000, env: { ...parentEnv, FAKE_PIDS: pids, FAKE_HOLD: "stdout" } }))
+      .toEqual({ ok: false, error: { kind: "process", exit_code: 1, stderr: "" } });
+    const took = performance.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(EXIT_GRACE_MS);
+    expect(took).toBeLessThan(EXIT_GRACE_MS + 3000);
+    expect(await leftOf(await pidsIn(pids))).toEqual([]);
+
+    // The reviewer's probe: a timeout shorter than the grace still reports the exit, not a timeout.
+    const pids2 = join(dir, "pids2");
+    expect(await run(req({ prompt: "quit" }), { timeout_ms: 500, env: { ...parentEnv, FAKE_PIDS: pids2, FAKE_HOLD: "stdout" } }))
+      .toEqual({ ok: false, error: { kind: "process", exit_code: 1, stderr: "" } });
+    expect(await leftOf(await pidsIn(pids2))).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("a result whose process exits while a child still holds stdout is returned at once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "wingman-pids-"));
+  try {
+    const pids = join(dir, "pids");
+    const t0 = performance.now();
+    const t = turnOf(await run(req(), { timeout_ms: 60_000, env: { ...parentEnv, FAKE_PIDS: pids, FAKE_HOLD: "stdout" } }));
+    expect(performance.now() - t0).toBeLessThan(3000);
+    expect(t.total_cost_usd).toBe(0.02);
     expect(await leftOf(await pidsIn(pids))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
