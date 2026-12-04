@@ -355,6 +355,46 @@ test("one trigger signal: confidence below 0.7, needs_model (lead decision 5)", 
   expect(r.decided_by).toBe("needs_model");
 });
 
+// ---- The pipeline's Haiku call picks the type (P1-1 follow-up) ----
+
+test("haiku: a needs_model prompt rebuilt for the chosen type, rules scored 0", () => {
+  const rules = classify("hmm, what now");
+  expect(rules.decided_by).toBe("needs_model");
+  const r = classify("hmm, what now", { task_type: "concept_question" });
+  const want = RULES.types.concept_question;
+  expect(r).toMatchObject({
+    decided_by: "haiku",
+    task_type: "concept_question",
+    framework: want.framework,
+    tier_hint: want.tier,
+    output_kind: want.output,
+    confidence: rules.confidence, // stays the rules' own figure
+  });
+});
+
+test("haiku: a needs_model prompt with rules points rebuilt for the chosen type", () => {
+  expect(classify("fix the login").decided_by).toBe("needs_model");
+  const r = classify("fix the login", { task_type: "security" });
+  const want = RULES.types.security;
+  expect(r).toMatchObject({ decided_by: "haiku", task_type: "security", framework: want.framework, tier_hint: want.tier, output_kind: want.output });
+  expect(r.modifiers).toContain("hypotheses_first"); // type-derived fields follow the chosen type
+  expect(r.missing).toEqual(["target", "scope", "done_check"]);
+});
+
+test("haiku: second_type is kept when valid and different, else null", () => {
+  const p = "migrate utils.py to TypeScript and write a commit message";
+  expect(classify(p, { task_type: "migration", second_type: "housekeeping" }).second_type).toBe("housekeeping");
+  expect(classify(p, { task_type: "migration", second_type: "migration" }).second_type).toBeNull();
+  expect(classify(p, { task_type: "migration" }).second_type).toBeNull();
+  expect(classify(p, { task_type: "migration", second_type: "bogus" as TaskType }).second_type).toBeNull();
+});
+
+test("haiku: an unknown task_type string gives the rules' own result", () => {
+  for (const p of ["fix the login", "hmm, what now", "migrate utils.py to TypeScript and write a commit message"]) {
+    expect(classify(p, { task_type: "bogus" as TaskType, second_type: "housekeeping" })).toEqual(classify(p));
+  }
+});
+
 // ---- Config ----
 
 const TASK_TYPES: TaskType[] = [

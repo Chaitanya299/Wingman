@@ -57,6 +57,10 @@ export interface SessionContext {
   commands?: string[];
   /** The previous classified prompt's mentions, for topic_shift. */
   previous?: { files: string[]; symbols: string[] } | null;
+  /** Set only by the pipeline, from the Haiku call; never from the prompt. An unknown name is ignored. */
+  task_type?: TaskType | null;
+  /** Set only by the pipeline, from the Haiku call; never from the prompt. Kept only if valid and not task_type. */
+  second_type?: TaskType | null;
 }
 
 // ---- Compiled once at load. Every config pattern matches whole words, case-insensitively. ----
@@ -193,7 +197,12 @@ export function classify(prompt: string, ctx: SessionContext = {}): ClassifierRe
   if (top.hits === 1) raw = Math.min(raw, c.single_signal_max); // one trigger word is a guess, not a decision
   const confidence = Math.round(raw * 100) / 100;
   const close = top.pts > 0 && next.pts / top.pts >= c.close_ratio;
-  const t = top.pts > 0 ? top.t : TYPES.find((x) => x.name === RULES.default_type)!;
+  // The value comes from a model's reply, so only a known type name counts.
+  const known = (name: unknown) => TYPES.find((x) => x.name === name);
+  const chosen = known(ctx.task_type);
+  const t = chosen ?? (top.pts > 0 ? top.t : known(RULES.default_type)!);
+  if (chosen) second_type = known(ctx.second_type)?.name ?? null;
+  if (second_type === t.name) second_type = null;
 
   // A question about fix-type work wants an answer, not a change.
   const output_kind = COMMAND.test(text) ? "command" : question && t.output === "code_change" ? "answer" : t.output;
@@ -276,7 +285,7 @@ export function classify(prompt: string, ctx: SessionContext = {}): ClassifierRe
     output_kind,
     domain,
     confidence,
-    decided_by: confidence < c.min || close ? "needs_model" : "rules",
+    decided_by: chosen ? "haiku" : confidence < c.min || close ? "needs_model" : "rules",
     missing,
     mentions: { files, symbols, has_check },
     modifiers,
