@@ -154,6 +154,9 @@ export function rewrite(input: RewriteInput): Rewrite {
   const checks = input.checks ?? [];
   const draft = [prompt, ...Object.values(answers)].join("\n");
   const trusted = [draft, ...checks, input.example_file ?? ""].join("\n");
+  // A fallback sends the developer's own words: the prompt as typed, then one `<slot>: <answer>` line per answer.
+  const fallback = (reason: string) =>
+    send([prompt, ...Object.entries(answers).filter(([, a]) => a.trim()).map(([k, a]) => `${k}: ${a.trim()}`)].join("\n"), reason);
   const dropped: Added[] = [];
   const keep = (tag: string, piece: string, bad: string | null) => {
     if (bad) dropped.push({ tag, text: piece, why: `guard: ${bad}` });
@@ -213,7 +216,7 @@ export function rewrite(input: RewriteInput): Rewrite {
   const piece = (a: Added) => (a.tag === "pointers" || a.tag === "scout_summary") && a.why !== "your answer";
   const ours = added.filter((a) => !piece(a)).map((a) => a.text);
   const bad = checkRewrite(draft, [prompt, ...ours].join("\n"), trusted);
-  if (bad) return send(prompt, `guard: ${bad}`);
+  if (bad) return fallback(`guard: ${bad}`);
 
   // No value may open or close one of the message's own tags (a prompt quoting "</original>", a scout summary
   // that ends the brief early). Only those tag names are escaped, so `Promise<void>` in an answer survives.
@@ -247,9 +250,7 @@ export function rewrite(input: RewriteInput): Rewrite {
     else unlist(ptr);
     text = render();
   }
-  if (text.length > MAX_BRIEF_CHARS || !added.length) {
-    const said = Object.entries(answers).filter(([, a]) => a.trim()).map(([k, a]) => `${k}: ${a.trim()}`);
-    return send([prompt, ...said].join("\n"), SIZE);
-  }
+  // Nothing but the role is nothing to add, as before the role goes in.
+  if (text.length > MAX_BRIEF_CHARS || !added.some((a) => a.tag !== "role")) return fallback(SIZE);
   return { kind: "brief", text, added, dropped };
 }

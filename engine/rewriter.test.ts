@@ -358,6 +358,24 @@ test("size cap 3: when the developer's own words keep it over, they go out as ty
   expect(out).toEqual({ kind: "send", text: `${FIX}\nsymptom: ${symptom}\ndeadline: before the release`, reason: SIZE });
 });
 
+test("size cap: a full rewrite left with only the role after the drops goes out as typed", () => {
+  for (const framework of ["RISEN", "Spec"] as const) {
+    const result = cr({ prompt: "explain how the scheduler picks jobs", gate: "full_rewrite", task_type: "codebase_question", framework, output_kind: "answer", modifiers: ["scout_first"] });
+    expect(rewrite({ result, scout_summary: summary })).toEqual({ kind: "send", text: result.prompt, reason: SIZE });
+  }
+});
+
+test("the guard's fallback keeps the developer's answers, one line each; with none, the prompt as typed", () => {
+  const WHY = "why does the export button do nothing?";
+  const answers = { symptom: "clicking it logs nothing", deadline: "before the release" };
+  expect(rewrite({ result: cr({ prompt: WHY, gate: "full_rewrite", missing: ["symptom"] }), answers })).toEqual({
+    kind: "send",
+    text: `${WHY}\nsymptom: clicking it logs nothing\ndeadline: before the release`,
+    reason: "guard: added-fix",
+  });
+  expect(rewrite({ result: cr({ prompt: WHY, gate: "full_rewrite" }) })).toEqual({ kind: "send", text: WHY, reason: "guard: added-fix" });
+});
+
 // git push with the force flag, assembled so the literal command never sits in the file.
 const FORCE_PUSH = ["git", "push", "--force", "origin", "main"].join(" ");
 
