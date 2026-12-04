@@ -23,9 +23,9 @@ If a session is compacted or restarted, read this file and `handoffs/` first.
 | Task | Agent (model) | Needs | Status | Commit | Test result |
 | --- | --- | --- | --- | --- | --- |
 | P0-1 Project setup | setup (Sonnet) | — | done (review passed on round 2; round 1 found the build ran nothing, fixed with --loader :ts) | `0585285` | bun run test 2 pass; dist/wingman runs; tsc clean; claude plugin test 419 pass |
-| P0-2 Verify flags, hooks and file formats | docs-checker (Sonnet) | P0-1 | not started | | |
-| P0-3 Fix the plan from verified-flags.md; write engine/types.ts | lead (Opus) | P0-2 | not started | | |
-| P0-4 Evaluation set, replay harness, baseline | eval (Opus) | P0-3 | not started | | |
+| P0-2 Verify flags, hooks and file formats | docs-checker (Sonnet) | P0-1 | done (14 items; 15 plan changes listed; one wrong value corrected on request) | see `git log -- docs/sprint4/verified-flags.md` | no code; lead spot-checked permission modes, desktop variables and three hooks claims against the docs |
+| P0-3 Fix the plan from verified-flags.md; write engine/types.ts | lead (Opus) | P0-2 | in progress | | |
+| P0-4 Evaluation set, replay harness, baseline | eval (Opus) | P0-3 | part 1 in progress (set, checks, harness; no live runs), started beside P0-2 at the developer's word: "do everything as planned parallely" | | |
 | P0-5 Three switch tests (evals/switch-tests.md) | eval (Opus) | P0-4 | not started | | |
 | Phase 0 gate: baseline repeats across three runs | lead | P0-5 | not started | | |
 
