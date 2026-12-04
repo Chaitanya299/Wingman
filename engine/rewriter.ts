@@ -140,6 +140,10 @@ const untrusted = (summary: string, draft: string, trusted: string): string | nu
 
 const send = (text: string, reason: string): Rewrite => ({ kind: "send", text, reason });
 
+/** Plan/05: a brief is never over 4,000 characters, because it is re-sent on every later turn. */
+export const MAX_BRIEF_CHARS = 4000;
+const SIZE = "size: brief over 4,000 characters";
+
 export function rewrite(input: RewriteInput): Rewrite {
   const r = input.result;
   const prompt = r.prompt;
@@ -213,13 +217,39 @@ export function rewrite(input: RewriteInput): Rewrite {
 
   // No value may open or close one of the message's own tags (a prompt quoting "</original>", a scout summary
   // that ends the brief early). Only those tag names are escaped, so `Promise<void>` in an answer survives.
-  const tags = new Set(["request", "original", "brief", ...ORDER, ...added.map((a) => a.tag)]);
-  const own = new RegExp(`<(/?(?:${[...tags].join("|")}))(?=[\\s/>])`, "gi");
-  const esc = (s: string) => s.replace(own, "&lt;$1");
-  const body = [...added]
-    .sort((a, b) => rank(a.tag) - rank(b.tag))
-    .map((a) => `    <${a.tag}>${esc(a.text)}</${a.tag}>`)
-    .join("\n");
-  const head = c.full ? `<brief framework="${r.framework}">` : "<brief>";
-  return { kind: "brief", text: `<request>\n  <original>${esc(prompt)}</original>\n  ${head}\n${body}\n  </brief>\n</request>`, added, dropped };
+  const render = () => {
+    const tags = new Set(["request", "original", "brief", ...ORDER, ...added.map((a) => a.tag)]);
+    const own = new RegExp(`<(/?(?:${[...tags].join("|")}))(?=[\\s/>])`, "gi");
+    const esc = (s: string) => s.replace(own, "&lt;$1");
+    const body = [...added]
+      .sort((a, b) => rank(a.tag) - rank(b.tag))
+      .map((a) => `    <${a.tag}>${esc(a.text)}</${a.tag}>`)
+      .join("\n");
+    const head = c.full ? `<brief framework="${r.framework}">` : "<brief>";
+    return `<request>\n  <original>${esc(prompt)}</original>\n  ${head}\n${body}\n  </brief>\n</request>`;
+  };
+
+  // Over the size cap, repo context goes first: the scout's piece, then pointers from the last one back. The
+  // developer's words (prompt and answers) are never cut; if they alone keep it over, they go out as typed.
+  let text = render();
+  const unlist = (a: Added) => added.splice(added.indexOf(a), 1);
+  const scout = added.find((a) => (a.tag === "scout_summary" || a.tag === "scout") && a.why !== "your answer");
+  if (text.length > MAX_BRIEF_CHARS && scout) {
+    unlist(scout);
+    dropped.push({ tag: scout.tag, text: scout.text, why: SIZE });
+    text = render();
+  }
+  const ptr = added.find((a) => a.tag === "pointers" && a.why !== "your answer");
+  const kept = [...c.pointers];
+  while (text.length > MAX_BRIEF_CHARS && ptr && kept.length) {
+    dropped.push({ tag: "pointers", text: kept.pop()!, why: SIZE });
+    if (kept.length) ptr.text = kept.join(" ");
+    else unlist(ptr);
+    text = render();
+  }
+  if (text.length > MAX_BRIEF_CHARS || !added.length) {
+    const said = Object.entries(answers).filter(([, a]) => a.trim()).map(([k, a]) => `${k}: ${a.trim()}`);
+    return send([prompt, ...said].join("\n"), SIZE);
+  }
+  return { kind: "brief", text, added, dropped };
 }

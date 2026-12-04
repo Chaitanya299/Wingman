@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { decide } from "./gate.ts";
 import { classify, RULES } from "./classifier/index.ts";
-import { rewrite, TEMPLATES, type RewriteInput } from "./rewriter.ts";
+import { MAX_BRIEF_CHARS, rewrite, TEMPLATES, type RewriteInput } from "./rewriter.ts";
 import type { ClassifierResult, Modifier } from "./types.ts";
 
 const cr = (o: Partial<ClassifierResult>): ClassifierResult => ({
@@ -313,6 +313,49 @@ test("follow-up: a pointer outside the repo, over 200 characters or past the fif
     ],
   });
   expect(out.kind === "brief" && out.text).toBe(wrap(symptom, "<pointers>a.ts b.ts c.ts d.ts e.ts</pointers>"));
+});
+
+// ---- The 4,000-character cap (plan/05): repo context goes first, the developer's words never ----
+
+const SIZE = "size: brief over 4,000 characters";
+const scouted = cr({ prompt: FIX, missing: ["target"], modifiers: ["scout_first"] });
+const long = (line: string, chars: number) => line.repeat(Math.ceil(chars / line.length)).slice(0, chars).trim();
+const summary = long("Refunds are computed in billing/refund.ts and rounded in billing/money.ts. ", 4200);
+const ptrs = ["a", "b", "c", "d", "e"].map((x) => `src/${x.repeat(193)}.ts`); // 200 characters each
+
+test("size cap 1: a long scout summary goes first, and the brief fits", () => {
+  const out = rewrite({ result: scouted, answers: SYMPTOM, scout_summary: summary });
+  expect(out).toMatchObject({ kind: "brief", dropped: [{ tag: "scout_summary", text: summary, why: SIZE }] });
+  if (out.kind !== "brief") return;
+  expect(out.text.length).toBeLessThanOrEqual(MAX_BRIEF_CHARS);
+  expect(out.text).toBe(wrap(`<symptom>${SYMPTOM.symptom}</symptom>`));
+  expect(out.added.map((a) => a.tag)).toEqual(["symptom"]);
+  // With nothing left beside it, the prompt goes out as typed.
+  expect(rewrite({ result: classify(WHERE), scout_summary: summary })).toEqual({ kind: "send", text: WHERE, reason: SIZE });
+});
+
+test("size cap 2: when the summary is not enough, pointers go from the last one back until it fits", () => {
+  const symptom = long("the refund total is off by a cent for some orders ", 3100);
+  const out = rewrite({ result: scouted, answers: { symptom }, pointers: ptrs, scout_summary: "Refunds live in billing/." });
+  expect(out).toMatchObject({
+    kind: "brief",
+    dropped: [
+      { tag: "scout_summary", text: "Refunds live in billing/.", why: SIZE },
+      { tag: "pointers", text: ptrs[4], why: SIZE },
+      { tag: "pointers", text: ptrs[3], why: SIZE },
+    ],
+  });
+  if (out.kind !== "brief") return;
+  expect(out.text.length).toBeLessThanOrEqual(MAX_BRIEF_CHARS);
+  expect(out.text).toBe(wrap(`<symptom>${symptom}</symptom>`, `<pointers>${ptrs.slice(0, 3).join(" ")}</pointers>`));
+  // One pointer fewer dropped would not have fitted.
+  expect(out.text.length + 1 + ptrs[3]!.length).toBeGreaterThan(MAX_BRIEF_CHARS);
+});
+
+test("size cap 3: when the developer's own words keep it over, they go out as typed, every answer intact", () => {
+  const symptom = long("the refund total is off by a cent for some orders ", 4100);
+  const out = rewrite({ result: scouted, answers: { symptom, deadline: "before the release" }, pointers: ptrs, scout_summary: summary });
+  expect(out).toEqual({ kind: "send", text: `${FIX}\nsymptom: ${symptom}\ndeadline: before the release`, reason: SIZE });
 });
 
 // git push with the force flag, assembled so the literal command never sits in the file.
