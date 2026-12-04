@@ -1,0 +1,398 @@
+{
+  "_doc": "Tunable rules for engine/gate.ts and engine/classifier/ (plan/06). Every pattern is a regex source, matched case-insensitively as whole words. Signal values are points: the type with the most points wins. Edit here, then run bun test engine/gate engine/classifier.",
+
+  "confidence": {
+    "_doc": "confidence = min(cap, base + per_point * top) - rival_penalty * (second / top), at most single_signal_max when only one of the top type's signals fired. Below min, or second/top >= close_ratio, means needs_model.",
+    "base": 0.5,
+    "per_point": 0.1,
+    "cap": 0.95,
+    "rival_penalty": 0.4,
+    "min": 0.7,
+    "close_ratio": 0.8,
+    "single_signal_max": 0.65
+  },
+
+  "default_type": "feature",
+
+  "gate": {
+    "_doc": "commands: wingman's own commands, matched as the whole line or its first word; the interface may pass its own list. reply: short replies that pick one of Claude's options.",
+    "commands": ["/new", "/set", "/raw", "/help", "/quit", "/exit"],
+    "reply": [
+      "^(?:ok,? )?(?:use|go with|pick|take|choose|let's do|lets do|let's go with|do) (?:option |choice |approach |number |#)?\\(?[a-d1-9]\\)?[.!]?$",
+      "^(?:the )?(?:first|second|third|fourth|last|other) (?:one|option|approach)[.!]?$"
+    ]
+  },
+
+  "verbs": [
+    "add", "fix", "make", "change", "remove", "delete", "rename", "create", "update", "implement", "write", "build",
+    "refactor", "move", "extract", "split", "migrate", "upgrade", "convert", "port", "replace", "merge", "optimi[sz]e",
+    "debug", "investigate", "look", "check", "find", "list", "show", "explain", "review", "test", "document", "set",
+    "configure", "deploy", "bump", "clean", "tidy", "speed", "handle", "wire", "install", "run", "plan", "break",
+    "summari[sz]e", "generate", "profile", "format", "translate", "cover", "design", "compare", "audit", "verify",
+    "diagnose", "reproduce", "inline", "rewrite", "reduce", "increase", "allow", "enable", "disable", "drop", "use",
+    "switch", "commit", "draft", "outline", "sort", "revert", "restore", "patch", "harden", "sanitize", "validate",
+    "parse", "export", "trace", "estimate", "prioriti[sz]e", "scaffold", "integrate", "connect", "send", "center",
+    "align", "stabili[sz]e"
+  ],
+  "lead_ins": [
+    "please", "pls", "can you", "could you", "would you", "will you", "i want you to", "i want to", "i need you to",
+    "i need to", "we need to", "let's", "lets", "ok", "okay", "now", "also", "then", "so", "just", "hey", "quickly",
+    "go ahead and"
+  ],
+  "question_openers": [
+    "how", "what", "what's", "where", "why", "which", "who", "when", "should", "can", "could", "would", "is", "are",
+    "does", "do", "did", "will", "has", "have"
+  ],
+
+  "checks": {
+    "_doc": "The clarity test: done (a done-check), scope (clear limits), vague (vague words), target (named targets beyond files and symbols, which the code finds).",
+    "done": [
+      "(?:npm|pnpm|yarn|bun|npx|bunx) (?:run )?(?:test|lint|build|typecheck|check)",
+      "pytest", "cargo (?:test|check|build|clippy)", "go (?:test|vet|build)", "make (?:test|check|lint)", "tsc",
+      "jest", "vitest", "rspec", "(?:the )?(?:existing |whole |full )?(?:test suite|tests?|specs?|build|ci) (?:must |should |all |still )?(?:pass(?:es)?|succeeds?|(?:is|stays|goes) green)",
+      "(?:must|should) pass",
+      "passes", "(?:must|should) (?:return|print|output|show|equal|log|respond|render)", "exit code",
+      "expected output", "done when", "until [^,.]{1,40} pass(?:es)?", "assert(?:s|ion)?", "verify (?:that|with|by)"
+    ],
+    "scope": [
+      "only (?:this|that|the|in|for|change|touch|edit|modify)", "just (?:this|that|the)",
+      "do(?:n't| not) (?:touch|change|modify|edit)", "nothing else", "without (?:changing|touching|modifying)",
+      "leave [^,.]{1,30} (?:alone|as is|unchanged)", "limit(?:ed)? to", "(?:this|that|one|a single) (?:function|method|file|line|component|class|test)",
+      "line \\d+", "[\\w./-]+\\.\\w+:\\d+", "in (?:this|that) file", "keep [^,.]{1,20} (?:unchanged|the same)",
+      "out of scope", "scope"
+    ],
+    "vague": [
+      "better", "clean ?up", "cleanup", "improve", "improvements?", "somehow", "etc\\.?", "stuff", "things", "nicer",
+      "tidy up", "make (?:it|this) work", "properly", "whatever", "kind of", "sort of", "a bit", "more robust", "polish"
+    ],
+    "target": [
+      "\"[^\"]{3,}\"", "[45]\\d\\d", "line \\d+", "#\\d+", "https?://\\S+",
+      "(?:npm|pnpm|yarn|bun|npx|bunx|pip|cargo|docker|kubectl|git|gh) [\\w-]+"
+    ]
+  },
+
+  "facts": {
+    "_doc": "Slots a task type may need (types.<t>.needs). target, done_check and scope come from the clarity test.",
+    "symptom": [
+      "\\w*(?:error|exception)s?", "fail(?:s|ed|ing|ure|ures)?", "crash(?:es|ed|ing)?", "throws?", "thrown", "broken",
+      "breaks?", "(?:doesn't|does not|don't|do not|won't|can't|cannot|isn't|is not|not) \\w+", "returns?", "wrong",
+      "instead of", "hangs?", "freez(?:e|es|ing)", "slow(?:ly|er)?", "timeouts?", "times out", "[45]\\d\\d",
+      "stack ?trace", "traceback", "panic", "undefined", "null", "NaN", "blank", "empty", "missing", "warnings?",
+      "leaks?", "drops?", "logged out", "disconnects?", "takes \\d+", "flaky", "randomly", "sometimes"
+    ],
+    "repro": [
+      "steps to reproduce", "repro", "reproduce", "when (?:i|we|you|users?|a user)", "after (?:i|we|you|users?|a user)",
+      "every time", "on (?:safari|chrome|firefox|ios|android|windows|mac|linux|mobile|refresh|startup)", "overnight",
+      "in (?:ci|prod|production|staging)"
+    ],
+    "options": ["or", "vs\\.?", "versus", "compare", "which (?:one|is better)", "between", "trade-?offs?", "pros and cons"],
+    "audience": [
+      "for (?:the )?(?:users|developers|devs|reviewers|team|customers|beginners|newcomers|maintainers|readers|contributors)",
+      "audience"
+    ],
+    "sample": ["sample", "example (?:input|output|rows?|data)", "like this", "e\\.g\\.", "for example", "input:", "output:"]
+  },
+
+  "risk": {
+    "_doc": "Auth, payments, data deletion, migrations and production config are high for every output kind (plan/06). opus_outputs: outputs that move to Opus when risk is high or size is large; an answer or a document keeps its tier.",
+    "high": [
+      "auth(?:entication|orization)?", "log ?ins?", "sign ?ins?", "sign ?ups?", "passwords?", "oauth", "jwt", "sso",
+      "2fa", "mfa", "credentials", "permissions", "access control",
+      "payments?", "billing", "invoices?", "stripe", "checkout", "refunds?", "subscriptions?", "charges?", "payouts?",
+      "(?:drop|truncate)(?: [\\w.-]+){0,3}? (?:tables?|databases?|columns?|collections?|schemas?|indexe?s)",
+      "(?:delete|remove|purge|wipe|erase|drop)(?: [\\w.-]+){0,3}? (?:data|records|rows|users?|accounts|tables?|databases?|buckets?|backups?|customers?|tenants?|columns?)",
+      "wipe", "purge", "rm -rf", "hard.delete",
+      "migrat(?:e|es|ed|ing|ion|ions)",
+      "prod", "production", "\\.env\\.production", "live (?:site|server|database|db|environment)"
+    ],
+    "medium": [
+      "database", "db", "schema", "api", "endpoints?", "config(?:uration)?", "env", "deploy(?:ment|s)?", "cache",
+      "queue", "concurren(?:t|cy)", "race condition", "security", "secrets?", "public api", "breaking change",
+      "user data", "delete", "webhooks?"
+    ],
+    "opus_outputs": ["code_change", "command", "plan"]
+  },
+
+  "size": {
+    "large": [
+      "whole", "entire", "all (?:the )?(?:files|modules|services|endpoints|pages|tests|components|routes)",
+      "across (?:the )?(?:codebase|repo|app|project|services|modules)", "everywhere", "from scratch", "rewrite",
+      "overhaul", "end.to.end", "every (?:file|module|service|endpoint|page|component|route)", "monorepo",
+      "full.stack", "redesign"
+    ],
+    "tiny": ["typo", "one[- ]line", "single line", "spelling", "one word", "small tweak", "a comment"],
+    "small": ["small", "minor", "tiny", "simple", "quick"]
+  },
+
+  "context": {
+    "outside_docs": [
+      "https?://\\S*docs\\S*", "official docs", "(?:api|sdk|library|framework) (?:docs|documentation|reference)",
+      "latest version", "what's new in", "according to", "release notes for \\w+ \\d", "changelog (?:of|for)"
+    ],
+    "whole_repo": [
+      "codebase", "the repo", "repository", "everywhere", "across (?:the )?\\w+", "all (?:the )?(?:files|places|usages|callers|uses)",
+      "where (?:is|are|do|does)", "what calls", "who calls", "find all", "entire", "whole", "project.wide"
+    ]
+  },
+
+  "output": {
+    "command": [
+      "(?:give me|what's|what is|show me) the (?:command|one.liner)", "one.liner", "shell command",
+      "how do i (?:run|install|start|stop)", "which command", "what command"
+    ]
+  },
+
+  "domains": {
+    "_doc": "Points per domain; the top one wins, else the task type's default.",
+    "frontend": {
+      "buttons?": 2, "page": 1, "css|styles?|styling": 3, "layout": 3, "components?": 2,
+      "react|vue|svelte|angular|next\\.?js|tailwind": 3, "[\\w./-]+\\.(?:tsx|jsx|vue|svelte|css|scss|html)": 3,
+      "ui|ux": 2, "browser|safari|chrome|firefox": 2, "dom": 2, "modal|navbar|sidebar|dropdown|header|footer": 2,
+      "mobile|responsive": 1, "frontend|front-end|client.side": 3
+    },
+    "backend": {
+      "api": 2, "endpoints?": 2, "server": 2, "log ?in|logins?|auth(?:entication)?|sessions?|oauth": 2, "routes?": 1,
+      "handlers?": 2, "middleware": 2, "webhooks?": 2, "express|fastapi|django|flask|rails|spring": 3,
+      "[\\w./-]+\\.(?:py|go|rs|rb|java)": 1, "backend|back-end|server.side": 3, "workers?|queues?|jobs?": 1
+    },
+    "data": {
+      "sql": 3, "database|db": 2, "quer(?:y|ies)": 2, "csv": 3, "postgres|mysql|sqlite|mongo(?:db)?|redis": 2,
+      "schema": 2, "etl": 2, "pandas|dataframe": 3, "analytics|reports?": 1, "[\\w./-]+\\.(?:sql|csv|parquet)": 3,
+      "tables?|columns?": 1
+    },
+    "infra": {
+      "docker(?:file)?": 3, "ci": 3, "deploy(?:ment|s|ing)?": 2, "kubernetes|k8s|terraform|helm": 3, "nginx": 3,
+      "ya?ml": 1, "aws|gcp|azure|vercel": 2, "dns|ssl|tls": 2, "github actions?": 3, "prod(?:uction)?": 1,
+      "infra(?:structure)?": 3, "workflows?": 1
+    },
+    "security": {
+      "vulnerab(?:le|ility|ilities)": 3, "injection": 3, "xss|csrf|ssrf": 3, "secrets?": 1, "permissions?": 1,
+      "security": 3, "audit": 1, "privilege escalation|path traversal": 3
+    },
+    "docs": {
+      "readme": 3, "docs?|documentation": 3, "release notes": 3, "changelog": 2, "tutorial|guide": 2,
+      "[\\w./-]+\\.mdx?": 2, "docstrings?": 2, "pr description": 3
+    },
+    "tooling": {
+      "lint|eslint|prettier|biome": 3, "tsconfig|webpack|vite|esbuild|babel": 3, "npm|pnpm|yarn|bun": 1,
+      "git|commits?|branch(?:es)?": 2, "cli": 2, "scripts?": 1, "editor|vscode|ide": 2, "package\\.json": 2,
+      "makefile": 2
+    }
+  },
+
+  "symbol_stoplist": [
+    "TypeScript", "JavaScript", "GitHub", "GitLab", "PostgreSQL", "MySQL", "MongoDB", "GraphQL", "NodeJS", "VSCode",
+    "PowerShell", "YouTube", "LinkedIn", "OpenAI", "iOS", "macOS", "iPhone", "iPad", "WebSocket", "DevOps", "PyPI",
+    "DynamoDB", "CloudFlare", "FastAPI", "NextJS", "WordPress", "WebAssembly", "JetBrains", "IntelliJ", "PyTorch",
+    "TensorFlow", "Node.js", "Next.js", "Vue.js", "Express.js", "Nuxt.js", "Three.js", "D3.js", "Chart.js"
+  ],
+
+  "hard_reasoning": ["debug", "design_decision", "security"],
+
+  "_doc_types": "hard_reasoning: types that get hypotheses_first (plan/06 rule 6). Per type: framework, base tier (tier_small for tiny or small work), default size, risk, output, context and domain; needs = slots the brief must have; signals = trigger words and points.",
+
+  "types": {
+    "quick_edit": {
+      "framework": "RTF", "tier": "sonnet", "size": "tiny", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["target", "scope", "done_check"],
+      "signals": {
+        "rename": 4, "typos?": 5, "spelling": 4, "one[- ]liner?|one[- ]line|single line": 3,
+        "change (?:the )?(?:default|text|label|wording|copy|string|value|constant|name)": 4, "comment out": 4,
+        "remove (?:the |an? )?(?:unused|extra|stray|trailing|duplicate|dead)": 4, "swap": 2,
+        "replace \\S+ with \\S+": 2
+      }
+    },
+    "bug_fix": {
+      "framework": "RISEN", "tier": "sonnet", "size": "medium", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["symptom", "done_check"],
+      "signals": {
+        "fix(?:es|ed|ing)?": 3, "bugs?": 3, "broken|breaks?": 2, "crash(?:es|ed|ing)?": 2, "throws?|thrown": 2,
+        "\\w*(?:error|exception)s?": 2, "[\\w./-]+\\.\\w+:\\d+": 2, "(?:doesn't|does not|don't|won't|isn't|not) work(?:ing)?": 3,
+        "regression": 3, "wrong": 2, "fail(?:s|ed|ing|ure)?": 1, "returns? (?:null|undefined|nan|0|an? empty|the wrong)": 2,
+        "[45]\\d\\d": 2, "logged out": 2
+      }
+    },
+    "debug": {
+      "framework": "Investigate", "tier": "opus", "size": "medium", "risk": "low", "output": "code_change",
+      "context": "whole_repo", "domain": "backend", "needs": ["symptom", "repro", "done_check"],
+      "signals": {
+        "debug(?:ging)?": 3, "sometimes": 1, "randomly|at random": 2, "intermittent(?:ly)?": 3,
+        "no idea why|(?:don't|do not) know why|can'?t figure out|cannot figure out|not sure why": 2,
+        "stack ?trace|traceback": 2, "investigate": 3, "root cause": 3, "race condition": 3,
+        "(?:only|just) (?:happens|fails|breaks) (?:on|in|when)": 2, "can'?t reproduce": 2, "crash(?:es|ed|ing)?": 1,
+        "drops?|disconnects?": 1, "mystery|mysterious|weird": 2
+      }
+    },
+    "performance": {
+      "framework": "Investigate", "tier": "opus", "size": "medium", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["symptom", "done_check"],
+      "signals": {
+        "slow(?:ly|ness|er|est)?": 5, "latency": 5, "performance|perf": 4, "memory(?: usage| leaks?)?": 3,
+        "leaks?": 2, "faster|speed(?: it)? up|speedup": 3, "optimi[sz](?:e|ation|ing)": 3, "timeouts?|times out": 1,
+        "cpu": 3, "n\\+1": 4, "bottlenecks?": 4, "profil(?:ing|er)": 3,
+        "takes \\d+(?:\\.\\d+)? ?(?:ms|s|sec|secs|seconds|minutes)": 4, "bundle size|load time|cold start": 4,
+        "throughput": 4, "cach(?:e|ing)": 1
+      }
+    },
+    "security": {
+      "framework": "Investigate", "tier": "opus", "size": "medium", "risk": "high", "output": "code_change",
+      "context": "named_files", "domain": "security", "needs": ["target", "scope", "done_check"],
+      "signals": {
+        "vulnerab(?:le|ility|ilities)": 5, "security|insecure": 4, "(?:sql |command |prompt |code )?injection": 5,
+        "xss|csrf|ssrf|rce|idor": 5, "path traversal": 5, "privilege escalation": 5, "auth(?:entication|orization)?": 1,
+        "permissions?": 2, "secrets?": 2, "hardcoded (?:api )?(?:keys?|secrets?|credentials|passwords?|tokens?)": 4,
+        "cve-\\d+": 5, "saniti[sz](?:e|ation)|escap(?:e|ing) (?:user )?input": 3, "audit": 2, "exploits?": 4,
+        "owasp": 5, "brute.?force": 3, "rate limit(?:ing)?": 2
+      }
+    },
+    "feature": {
+      "framework": "Spec", "tier": "opus", "tier_small": "sonnet", "size": "medium", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["done_check", "scope"],
+      "signals": {
+        "implement(?:s|ing)?": 4, "add(?:s|ed|ing)?": 2, "new feature|feature": 3, "support (?:for )?": 2,
+        "allow (?:users|people|admins) to|let (?:users|people|admins)|users? (?:can|should be able to)|ability to": 4,
+        "build": 2, "create": 2, "introduce": 2,
+        "add (?:an? |the )?(?:new )?(?:option|setting|flag|command|subcommand|filter|toggle|field)": 3
+      }
+    },
+    "ui_change": {
+      "framework": "Spec", "tier": "sonnet", "size": "small", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "frontend", "needs": ["target", "done_check"],
+      "signals": {
+        "buttons?": 3, "page": 1, "layout": 4, "css|styles?|styling|tailwind": 3,
+        "[\\w./-]+\\.(?:tsx|jsx|vue|svelte|css|scss|html)": 2, "components?": 2,
+        "modal|navbar|sidebar|header|footer|dropdown|tooltip|form field|input field": 3, "dark mode|theme": 3,
+        "responsive|mobile view|on mobile": 3, "align(?:ed|ment)?|padding|margin|spacing|fonts?|colou?rs?": 2,
+        "ui|ux": 3, "screen": 1, "animations?": 3
+      }
+    },
+    "api_integration": {
+      "framework": "Spec", "tier": "opus", "size": "medium", "risk": "medium", "output": "code_change",
+      "context": "outside_docs", "domain": "backend", "needs": ["target", "done_check"],
+      "signals": {
+        "endpoints?": 3, "webhooks?": 4, "sdk": 4, "integrat(?:e|ion|ions)": 4, "third.party": 3, "oauth": 2,
+        "rest api|graphql|grpc": 3, "api": 1,
+        "stripe|twilio|slack|openai|sendgrid|s3|firebase|supabase|auth0|shopify|salesforce|github api": 3,
+        "api (?:client|call|calls|key)": 2, "callback url": 3
+      }
+    },
+    "refactor": {
+      "framework": "RISEN", "tier": "sonnet", "size": "medium", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["target", "scope", "done_check"],
+      "signals": {
+        "refactor(?:ing)?": 5, "split (?:\\w+ )*?(?:into|up)": 4, "extract": 4, "tidy(?: up)?": 3, "clean ?up": 3,
+        "restructure|reorgani[sz]e": 4, "dedupe|deduplicate|duplicat(?:ed|ion)": 3, "simplify": 3, "decouple": 4,
+        "move \\S+ (?:to|into)": 2, "inline": 2, "dry": 2, "rename": 1,
+        "without changing (?:the )?behaviou?r": 3, "consolidate": 3, "modulari[sz]e": 4, "dependency injection": 3
+      }
+    },
+    "migration": {
+      "framework": "Plan", "tier": "opus", "size": "medium", "risk": "high", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["target", "scope", "done_check"],
+      "signals": {
+        "migrat(?:e|es|ed|ing|ion|ions)": 5, "upgrad(?:e|es|ed|ing)": 4, "port (?:\\S+ )*?(?:to|from)": 3,
+        "convert \\S+ (?:to|from)": 2, "v\\d+(?:\\.\\d+)*|\\d+\\.\\d+(?:\\.\\d+)?": 1,
+        "to typescript|from javascript|to python ?3|to esm|to (?:bun|deno|vite|pnpm)": 3, "deprecat(?:ed|ion)": 2,
+        "from \\d+ to \\d+": 2, "switch (?:from \\S+ )?to": 2,
+        "(?:drop|add|rename|alter)(?: [\\w.-]+){0,3}? columns?|alter table|schema change": 3
+      }
+    },
+    "tests": {
+      "framework": "RISEN", "tier": "sonnet", "size": "small", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "backend", "needs": ["target", "done_check"],
+      "signals": {
+        "(?:add|write|more|missing|new) (?:an? |some |more )?(?:unit |integration |e2e |end-to-end |regression |snapshot )?tests?": 5,
+        "test (?:coverage|cases?|suite)": 4, "coverage": 3, "cover(?:s|ed|ing)? (?:\\w+ )?with tests": 4, "flaky": 4,
+        "(?:unit|integration|e2e|snapshot) tests?": 3, "mock(?:s|ing)?": 2, "fixtures?": 2, "test for": 3,
+        "covering": 2
+      }
+    },
+    "codebase_question": {
+      "framework": "RTF", "tier": "sonnet", "size": "small", "risk": "low", "output": "answer",
+      "context": "whole_repo", "domain": "backend", "needs": ["target"],
+      "signals": {
+        "how does": 4, "where (?:is|are|does|do)": 4, "what calls|who calls|which (?:files?|functions?|modules?)": 4,
+        "what does \\S+ do": 4, "find (?:all|where|the place)": 3,
+        "(?:used|called|defined|initiali[sz]ed|configured|set) (?:from|in|where)": 2,
+        "in (?:this|our|the) (?:codebase|repo|repository|project)": 2, "walk me through": 3,
+        "what (?:happens|is happening) when": 3
+      }
+    },
+    "concept_question": {
+      "framework": "Teach", "tier": "sonnet", "size": "small", "risk": "low", "output": "answer",
+      "context": "none", "domain": "backend", "needs": [],
+      "signals": {
+        "explain": 3, "what is|what are|what's (?:a|an|the difference)": 4, "why do (?:we|you|people)": 4,
+        "difference between": 4, "teach me|help me understand|eli5|in simple terms": 4, "concept": 3,
+        "what does \\w+ mean": 4
+      }
+    },
+    "design_decision": {
+      "framework": "CRISPE", "tier": "opus", "size": "medium", "risk": "low", "output": "answer",
+      "context": "none", "domain": "backend", "needs": ["options"],
+      "signals": {
+        "should (?:we|i)": 5, "best way(?: to)?": 4, "architecture|architect": 3, "vs\\.?|versus": 4,
+        "trade-?offs?|pros and cons": 4, "which (?:is better|one should|approach|library|database|framework)": 4,
+        "compare": 3, "design": 2, "approach": 2, "worth (?:it|using|switching)": 3, "or": 1
+      }
+    },
+    "planning": {
+      "framework": "Plan", "tier": "opus", "size": "large", "risk": "low", "output": "plan",
+      "context": "whole_repo", "domain": "backend", "needs": ["scope"],
+      "signals": {
+        "plan(?:s|ning)?": 4, "break (?:it |this |\\w+ )?down|break down": 4, "roadmap": 5, "steps to": 4,
+        "milestones?": 4, "phases?": 2, "estimate": 3, "outline": 3, "prioriti[sz]e": 3, "todo list|task list": 3
+      }
+    },
+    "code_review": {
+      "framework": "RTF", "tier": "opus", "size": "medium", "risk": "low", "output": "answer",
+      "context": "named_files", "domain": "backend", "needs": ["target"],
+      "signals": {
+        "review": 4, "code review": 5, "check (?:this|my|the) (?:pr|diff|changes?|code|commit|branch)": 4,
+        "pull request|prs?|#\\d+": 2, "diff": 2, "look (?:over|at) (?:this|my) (?:pr|diff|changes?|code)": 4,
+        "nits?": 2, "github\\.com/\\S+/pull/\\d+": 5, "before (?:i|we) merge": 3,
+        "any (?:problems|issues|bugs) (?:in|with)": 3
+      }
+    },
+    "writing": {
+      "framework": "CO-STAR", "tier": "sonnet", "size": "small", "risk": "low", "output": "document",
+      "context": "named_files", "domain": "docs", "needs": ["audience"],
+      "signals": {
+        "readme": 4, "pr description": 5, "(?:write|update|draft) (?:the |a |some )?(?:docs?|documentation)": 5,
+        "docs?|documentation": 2, "release notes": 5, "blog post|announcement|tutorial|guide|(?:write|draft) (?:an? |the )?emails?": 3,
+        "docstrings?|jsdoc": 2, "write(?: up)?": 1, "draft": 2, "rfc|adr": 3
+      }
+    },
+    "data_script": {
+      "framework": "RTF", "tier": "sonnet", "size": "small", "risk": "low", "output": "code_change",
+      "context": "named_files", "domain": "data", "needs": ["sample", "done_check"],
+      "signals": {
+        "sql": 3, "quer(?:y|ies)": 2, "scripts?": 3, "csv": 3, "pars(?:e|ing|er)": 3, "json": 1,
+        "excel|xlsx|spreadsheet": 3, "pandas|dataframe|jq|awk": 3, "regex|regular expression": 3,
+        "etl|import (?:the )?data": 3, "one.off": 2, "export (?:the )?data": 2, "aggregate|group by": 2,
+        "(?:bash|python|shell|node) script": 4
+      }
+    },
+    "devops_config": {
+      "framework": "RISEN", "tier": "sonnet", "size": "small", "risk": "medium", "output": "code_change",
+      "context": "named_files", "domain": "infra", "needs": ["target", "done_check"],
+      "signals": {
+        "ci|ci/cd|pipelines?": 3, "docker(?:file)?|compose": 4, "deploy(?:ment|s|ing)?": 3,
+        "kubernetes|k8s|helm": 4, "terraform|ansible|cloudformation": 4, "env(?: vars?| variables?)?|\\.env": 2,
+        "ya?ml|[\\w.-]+\\.ya?ml": 2, "github actions?": 4, "workflows?": 2, "nginx|caddy|systemd|cron": 3,
+        "config(?:uration)?": 1, "build (?:fails|failing|broken)": 2, "infra(?:structure)?": 3,
+        "staging|production|prod": 2, "secrets? manager|vault": 2, "aws|gcp|azure|vercel|netlify|heroku": 3,
+        "dns|ssl|tls|certs?|certificates?": 2
+      }
+    },
+    "housekeeping": {
+      "framework": "RTF", "tier": "haiku", "size": "tiny", "risk": "low", "output": "document",
+      "context": "named_files", "domain": "tooling", "needs": [],
+      "signals": {
+        "commit messages?": 5, "commit (?:this|these|the|my) changes?": 3, "changelog": 5,
+        "format(?:ting)?|prettier|lint(?: fixes)?": 3, "summari[sz]e": 4, "logs?": 1, "bump (?:the )?version": 4,
+        "\\.gitignore": 3, "sort imports|organi[sz]e imports": 4, "squash|rebase": 3, "tag (?:a |the )?release": 3
+      }
+    }
+  }
+}

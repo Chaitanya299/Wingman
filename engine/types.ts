@@ -145,6 +145,38 @@ export type TaskType =
 
 export type Framework = "RTF" | "RISEN" | "CRISPE" | "CO-STAR" | "Investigate" | "Spec" | "Teach" | "Plan";
 
+/**
+ * Brief changes from plan/06's axis rules, the only names the classifier emits and the rewriter reads.
+ * Rule 1 vague: ask_one_question, or interview for large work. Rule 2 risk high: guardrails, plan_before_edit,
+ * reviewer_pass. Rule 3 size large: plan_step, subagents. Rule 4 context: scout_first (whole repo),
+ * docs_lookup (outside docs). Rule 6 hard reasoning: hypotheses_first. Rule 5 (example file) comes from the
+ * pipeline's input and rule 7 (role line) from `domain`, so neither is a modifier. Per-type wording lives in
+ * the framework templates, not here.
+ */
+export type Modifier =
+  | "ask_one_question"
+  | "interview"
+  | "guardrails"
+  | "plan_before_edit"
+  | "reviewer_pass"
+  | "plan_step"
+  | "subagents"
+  | "scout_first"
+  | "docs_lookup"
+  | "hypotheses_first";
+
+/** Facts a prompt can lack; the classifier lists them and the rewriter opens a slot or asks for each. */
+export type MissingFact =
+  | "action"
+  | "target"
+  | "scope"
+  | "done_check"
+  | "symptom"
+  | "repro"
+  | "options"
+  | "audience"
+  | "sample";
+
 export interface ClassifierResult {
   prompt: string;
   /** 0 to 5: 5 sends as written, 3 or 4 a light rewrite, 0 to 2 a full rewrite. */
@@ -162,11 +194,11 @@ export interface ClassifierResult {
   /** 0 to 1. Below 0.7, or a close second type, means `decided_by: "needs_model"`. */
   confidence: number;
   decided_by: "rules" | "needs_model" | "haiku";
-  /** Facts the rewriter must ask for or fill, e.g. "symptom", "done_check". */
-  missing: string[];
+  /** Facts the rewriter must ask for or fill. */
+  missing: MissingFact[];
   mentions: { files: string[]; symbols: string[]; has_check: boolean };
-  /** Brief changes from the axes, e.g. "guardrails", "plan_before_edit", "reviewer_pass". */
-  modifiers: string[];
+  /** Brief changes from the axes, in plan/06 rule order. */
+  modifiers: Modifier[];
   tier_hint: Tier;
   topic_shift: boolean;
 }

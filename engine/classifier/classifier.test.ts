@@ -1,0 +1,398 @@
+// engine/classifier/classifier.test.ts: the lead's five examples, two prompts per task type, and each axis rule.
+import { expect, test } from "bun:test";
+import type { ClassifierResult, TaskType } from "../types.ts";
+import { classify, RULES } from "./index.ts";
+
+// ---- The examples in the gate-classifier prompt ----
+
+const EXAMPLES: [string, Partial<ClassifierResult>][] = [
+  [
+    "fix the login",
+    {
+      clarity_score: 1,
+      gate: "full_rewrite",
+      task_type: "bug_fix",
+      framework: "RISEN",
+      risk: "high",
+      ambiguity: "vague",
+      missing: ["symptom", "done_check"],
+    },
+  ],
+  [
+    "rename getUser to fetchUser in api/users.ts, only that function, npm test users must pass",
+    { clarity_score: 5, gate: "send_as_written", task_type: "quick_edit" },
+  ],
+  [
+    "the checkout page is slow sometimes, no idea why",
+    { gate: "full_rewrite", task_type: "performance", framework: "Investigate", tier_hint: "opus" },
+  ],
+  ["migrate utils.py to TypeScript and write a commit message", { task_type: "migration", second_type: "housekeeping" }],
+  [
+    "should we use Redis or Postgres for the session store?",
+    { task_type: "design_decision", framework: "CRISPE", output_kind: "answer" },
+  ],
+];
+
+for (const [prompt, want] of EXAMPLES) {
+  test(`example: ${prompt}`, () => {
+    expect(classify(prompt)).toMatchObject(want);
+  });
+}
+
+test("example: fix the login gets the plan's modifiers in order", () => {
+  expect(classify("fix the login").modifiers).toEqual(["ask_one_question", "guardrails", "plan_before_edit", "reviewer_pass"]);
+});
+
+// ---- Two or more prompts per task type, each with at least two trigger signals so the rules decide ----
+
+const BY_TYPE: [TaskType, string][] = [
+  ["quick_edit", "fix the typo in the parse_args docstring in cli.py, a one-line change"],
+  ["quick_edit", "change the default page size constant in api/config.ts from 20 to 50, one line"],
+  ["bug_fix", "fix the TypeError: cannot read properties of undefined at src/cart.ts:42"],
+  ["bug_fix", "users get logged out on refresh, there's a bug in session.ts"],
+  ["debug", "the worker crashes randomly overnight and I have no idea why"],
+  ["debug", "sometimes the websocket connection drops and we can't figure out why, investigate"],
+  ["performance", "the /api/search endpoint takes 4 seconds, make it faster"],
+  ["performance", "reduce memory usage of the image resize job, it leaks over time"],
+  ["security", "check the upload handler for path traversal vulnerabilities"],
+  ["security", "audit the auth middleware for privilege escalation"],
+  ["feature", "implement password reset by email, users should be able to request a link from the login page"],
+  ["feature", "add an option to export invoices as PDF"],
+  ["ui_change", "the navbar layout breaks on mobile, make it responsive"],
+  ["ui_change", "change the primary button colour to blue in Button.tsx"],
+  ["api_integration", "add a Stripe webhook handler for invoice.paid events"],
+  ["api_integration", "integrate the Slack SDK so build failures post to a channel"],
+  ["refactor", "refactor the order service, split pricing logic into its own module"],
+  ["refactor", "extract the date helpers from utils.ts into dates.ts without changing behaviour"],
+  ["migration", "upgrade react from 17 to 18 across the app"],
+  ["migration", "port the CLI from Python 2 to Python 3"],
+  ["tests", "add unit tests for parse_date in dates.ts covering leap years"],
+  ["tests", "the checkout e2e test is flaky, stabilise it"],
+  ["codebase_question", "where is the rate limiter configured in this repo?"],
+  ["codebase_question", "how does the session cache get invalidated in this codebase when a user logs out?"],
+  ["concept_question", "explain what a closure is in JavaScript, in simple terms"],
+  ["concept_question", "what's the difference between a mutex and a semaphore?"],
+  ["design_decision", "what's the best way to structure feature flags, env vars vs a config service?"],
+  ["design_decision", "Postgres vs MongoDB for event logs, what are the trade-offs?"],
+  ["planning", "plan the steps to move auth from sessions to JWT"],
+  ["planning", "break down the billing rewrite into milestones"],
+  ["code_review", "review my diff before I merge, only report real problems"],
+  ["code_review", "check this PR for bugs: https://github.com/acme/app/pull/42"],
+  ["writing", "write a README section explaining how to run the eval harness"],
+  ["writing", "draft the PR description for the caching change"],
+  ["writing", "draft release notes for version 2.3"],
+  ["data_script", "write a SQL query that counts signups per week from the users table"],
+  ["data_script", "write a python script to parse the access logs CSV and sum bytes per IP"],
+  ["devops_config", "add a GitHub Actions workflow that runs bun test on every push"],
+  ["devops_config", "the Dockerfile build fails on the npm ci step, fix it"],
+  ["housekeeping", "write a commit message and a changelog entry for the staged changes"],
+  ["housekeeping", "summarise yesterday's error logs"],
+];
+
+for (const [type, prompt] of BY_TYPE) {
+  test(`${type}: ${prompt}`, () => {
+    const r = classify(prompt);
+    expect({ task_type: r.task_type, decided_by: r.decided_by }).toEqual({ task_type: type, decided_by: "rules" });
+  });
+}
+
+test("every task type has at least two prompts above", () => {
+  const counts = new Map<string, number>();
+  for (const [type] of BY_TYPE) counts.set(type, (counts.get(type) ?? 0) + 1);
+  for (const type of Object.keys(RULES.types)) expect(counts.get(type) ?? 0).toBeGreaterThanOrEqual(2);
+});
+
+// ---- The clarity test and the gate ----
+
+test("clarity 3 or 4 is a light rewrite", () => {
+  const r = classify("rename getUser to fetchUser in api/users.ts, npm test users must pass"); // no scope
+  expect(r).toMatchObject({ clarity_score: 4, gate: "light_rewrite", ambiguity: "partly_clear" });
+});
+
+test("vague words and an unclear 'it' cost a point", () => {
+  expect(classify("rename getUser to fetchUser in api/users.ts, only that function, npm test users must pass, and make it better").clarity_score).toBeLessThan(5);
+  expect(classify("make it faster")).toMatchObject({ clarity_score: 1, gate: "full_rewrite", ambiguity: "vague" }); // only the action passes
+});
+
+test("two jobs fail the one-action check", () => {
+  expect(classify("rename getUser in api/users.ts and add a test for it, only that function, npm test must pass").clarity_score).toBe(4);
+});
+
+// ---- Risk ----
+
+for (const prompt of [
+  "add Stripe refunds to the billing page",
+  "delete all inactive user accounts from the database",
+  "update the production nginx config to allow larger uploads",
+  "add a migration that renames the email column",
+  "fix the OAuth callback in auth.ts",
+]) {
+  test(`risk high: ${prompt}`, () => {
+    expect(classify(prompt).risk).toBe("high");
+  });
+}
+
+test("high risk adds guardrails and moves a code change to Opus", () => {
+  const r = classify("fix the OAuth callback in auth.ts");
+  expect(r.modifiers).toEqual(expect.arrayContaining(["guardrails", "plan_before_edit", "reviewer_pass"]));
+  expect(r.tier_hint).toBe("opus");
+});
+
+test("risk is high for every output kind; an answer keeps its tier (lead decision 3, finding 9)", () => {
+  const r = classify("explain how our auth tokens are refreshed");
+  expect(r).toMatchObject({ output_kind: "answer", risk: "high", tier_hint: "sonnet" });
+  expect(r.modifiers).toContain("guardrails");
+});
+
+for (const prompt of [
+  "drop the email column from users",
+  "truncate the sessions table in the db",
+  "delete the uploads S3 bucket",
+]) {
+  test(`risk high, words between verb and object (finding 8): ${prompt}`, () => {
+    expect(classify(prompt).risk).toBe("high");
+  });
+}
+
+test("removing code is not data deletion", () => {
+  expect(classify("remove the unused import in cli.py").risk).toBe("low");
+});
+
+test("a plain edit is low risk", () => {
+  expect(classify("fix the typo in the docstring of parse_args in cli.py").risk).toBe("low");
+});
+
+// ---- Confidence and the model fallback ----
+
+test("no signals: needs_model", () => {
+  expect(classify("hmm, what now").decided_by).toBe("needs_model");
+});
+
+test("one weak signal: confidence below 0.7, needs_model", () => {
+  const r = classify("the page");
+  expect(r.confidence).toBeLessThan(0.7);
+  expect(r.decided_by).toBe("needs_model");
+});
+
+test("two close types: needs_model", () => {
+  expect(classify("review the security of the auth flow").decided_by).toBe("needs_model");
+});
+
+// ---- Split jobs ----
+
+test("one job has no second type", () => {
+  expect(classify("fix the login").second_type).toBeNull();
+});
+
+test("the main job is the one on the higher tier", () => {
+  expect(classify("write a commit message and migrate utils.py to TypeScript")).toMatchObject({
+    task_type: "migration",
+    second_type: "housekeeping",
+  });
+});
+
+test("fix plus a test keeps the fix as the main job", () => {
+  expect(classify("fix the TypeError in src/cart.ts:42 and add a regression test for it")).toMatchObject({
+    task_type: "bug_fix",
+    second_type: "tests",
+  });
+});
+
+// ---- Other axes ----
+
+test("mentions: files, symbols and the done-check", () => {
+  const r = classify("rename getUser to fetchUser in api/users.ts, only that function, npm test users must pass");
+  expect(r.mentions).toEqual({ files: ["api/users.ts"], symbols: ["getUser", "fetchUser"], has_check: true });
+});
+
+test("product names are not symbols, URLs are not files", () => {
+  const r = classify("port the TypeScript client to JavaScript, see https://example.com/docs/client.ts");
+  expect(r.mentions.symbols).toEqual([]);
+  expect(r.mentions.files).toEqual([]);
+});
+
+test("context need", () => {
+  expect(classify("where is the rate limiter configured?").context_need).toBe("whole_repo");
+  expect(classify("explain what a closure is in JavaScript").context_need).toBe("none");
+  expect(classify("fix the TypeError at src/cart.ts:42").context_need).toBe("named_files");
+  expect(classify("add a Stripe webhook handler for invoice.paid events").context_need).toBe("outside_docs");
+});
+
+test("output kind and domain", () => {
+  expect(classify("plan the steps to move auth from sessions to JWT").output_kind).toBe("plan");
+  expect(classify("draft release notes for version 2.3")).toMatchObject({ output_kind: "document", domain: "docs" });
+  expect(classify("change the primary button colour to blue in Button.tsx").domain).toBe("frontend");
+  expect(classify("the Dockerfile build fails on the npm ci step, fix it").domain).toBe("infra");
+  expect(classify("write a SQL query that counts signups per week from the users table").domain).toBe("data");
+});
+
+test("size: large work adds a plan step and moves to Opus", () => {
+  const r = classify("refactor the whole codebase to use dependency injection");
+  expect(r.size).toBe("large");
+  expect(r.modifiers).toEqual(expect.arrayContaining(["plan_step", "subagents"]));
+  expect(r.tier_hint).toBe("opus");
+});
+
+test("tier: housekeeping stays on Haiku, a small feature on Sonnet", () => {
+  expect(classify("write a commit message for the staged changes").tier_hint).toBe("haiku");
+  expect(classify("add a small --verbose flag to cli.ts").tier_hint).toBe("sonnet");
+});
+
+test("topic shift: new files with no overlap", () => {
+  const prompt = "fix the TypeError at src/cart.ts:42";
+  expect(classify(prompt).topic_shift).toBe(false);
+  expect(classify(prompt, { previous: { files: ["docs/README.md"], symbols: [] } }).topic_shift).toBe(true);
+  expect(classify(prompt, { previous: { files: ["src/cart.ts"], symbols: [] } }).topic_shift).toBe(false);
+});
+
+// ---- Review round 2 ----
+
+const MODIFIERS = [
+  "ask_one_question", "interview", "guardrails", "plan_before_edit", "reviewer_pass", "plan_step", "subagents",
+  "scout_first", "docs_lookup", "hypotheses_first",
+];
+const FACTS = ["action", "target", "scope", "done_check", "symptom", "repro", "options", "audience", "sample"];
+
+test("only the shared Modifier and MissingFact names are emitted (finding 4)", () => {
+  for (const p of [...BY_TYPE.map(([, p]) => p), ...EXAMPLES.map(([p]) => p)]) {
+    const r = classify(p);
+    for (const m of r.modifiers) expect(MODIFIERS).toContain(m);
+    for (const f of r.missing) expect(FACTS).toContain(f);
+  }
+});
+
+test("rule 6: debug, design and security get hypotheses_first; others do not", () => {
+  expect(classify("the worker crashes randomly overnight and I have no idea why").modifiers).toContain("hypotheses_first");
+  expect(classify("should we use Redis or Postgres for the session store?").modifiers).toContain("hypotheses_first");
+  expect(classify("audit the auth middleware for privilege escalation").modifiers).toContain("hypotheses_first");
+  expect(classify("the /api/search endpoint takes 4 seconds, make it faster").modifiers).not.toContain("hypotheses_first");
+});
+
+test("rule 4: scout_first for whole_repo, docs_lookup for outside_docs", () => {
+  expect(classify("where is the rate limiter configured?").modifiers).toContain("scout_first");
+  expect(classify("add a Stripe webhook handler for invoice.paid events").modifiers).toContain("docs_lookup");
+});
+
+test("a failed one-action check adds 'action' to missing", () => {
+  expect(classify("migrate utils.py to TypeScript and write a commit message").missing).toContain("action");
+  expect(classify("the checkout page is slow sometimes, no idea why").missing).toContain("action");
+  expect(classify("fix the login").missing).not.toContain("action");
+});
+
+test("vague but nothing missing: no question (finding 5)", () => {
+  for (const p of ["should we use Redis or Postgres for the session store?", "explain what a closure is in JavaScript"]) {
+    const r = classify(p);
+    expect(r.missing).toEqual([]);
+    expect(r.modifiers).not.toContain("ask_one_question");
+    expect(r.modifiers).not.toContain("interview");
+  }
+});
+
+test("a question passes the done-check and scope checks it cannot have (finding 5)", () => {
+  expect(classify("should we use Redis or Postgres for the session store?").clarity_score).toBe(4);
+  expect(classify("where is the rate limiter configured?").clarity_score).toBe(4);
+});
+
+test("vague and large asks for an interview, not one question (finding 3)", () => {
+  for (const p of ["rewrite the entire auth system, make it better", "redesign the whole checkout flow somehow"]) {
+    const r = classify(p);
+    expect(r.size).toBe("large");
+    expect(r.modifiers).toContain("interview");
+    expect(r.modifiers).not.toContain("ask_one_question");
+  }
+});
+
+test("a question about a fix-type task is an answer (finding 6)", () => {
+  expect(classify("is the upload handler vulnerable to path traversal?")).toMatchObject({ task_type: "security", output_kind: "answer" });
+  expect(classify("why is the build so slow on CI?").output_kind).toBe("answer");
+});
+
+test("debug, security and data_script briefs need a done-check (finding 7)", () => {
+  expect(classify("the worker crashes randomly overnight and I have no idea why").missing).toContain("done_check");
+  expect(classify("audit the auth middleware for privilege escalation").missing).toContain("done_check");
+  expect(classify("write a python script to parse the access logs CSV and sum bytes per IP").missing).toContain("done_check");
+});
+
+test("a done-check clause is not a second job (finding 13)", () => {
+  expect(classify("fix the null check in parser.ts:12, test suite must pass, only that function").clarity_score).toBe(5);
+  expect(classify("fix the bug in parser.ts:12 and make sure npm test passes").second_type).toBeNull();
+});
+
+test("a done-check clause does not score task types", () => {
+  // "test suite" would otherwise make tests a close rival of bug_fix
+  expect(classify("fix the null check in parser.ts:12, test suite must pass, only that function")).toMatchObject({
+    task_type: "bug_fix",
+    decided_by: "rules",
+  });
+});
+
+// N4: only the done-check words are left out of type scoring, never the clause's action.
+const N4: [string, TaskType][] = [
+  ["in api/users.ts, rename getUser to fetchUser so npm test passes, only that function", "quick_edit"],
+  ["for the cart page, fix the TypeError at src/cart.ts:42 until npm test passes", "bug_fix"],
+  ["in session.ts, refactor the token refresh so the existing tests pass", "refactor"],
+];
+for (const [prompt, type] of N4) {
+  test(`N4: a done-check in the action's clause keeps the action: ${prompt}`, () => {
+    expect(classify(prompt).task_type).toBe(type);
+  });
+}
+
+test("a schema change is not writing; the bare word 'email' is not a writing signal (finding 8)", () => {
+  expect(classify("drop the email column from users").task_type).toBe("migration");
+  expect(classify("write an email to the team about the outage").task_type).toBe("writing");
+});
+
+test("non-ASCII file names are targets (finding 14)", () => {
+  expect(classify("fix the crash in src/café.ts").mentions.files).toEqual(["src/café.ts"]);
+  expect(classify("rename the heading in docs/日本語.md").mentions.files).toEqual(["docs/日本語.md"]);
+});
+
+test("one trigger signal: confidence below 0.7, needs_model (lead decision 5)", () => {
+  const r = classify("fix the login"); // only "fix" fires
+  expect(r.task_type).toBe("bug_fix");
+  expect(r.confidence).toBeLessThan(0.7);
+  expect(r.decided_by).toBe("needs_model");
+});
+
+// ---- Config ----
+
+const TASK_TYPES: TaskType[] = [
+  "quick_edit", "bug_fix", "debug", "performance", "security", "feature", "ui_change", "api_integration", "refactor",
+  "migration", "tests", "codebase_question", "concept_question", "design_decision", "planning", "code_review",
+  "writing", "data_script", "devops_config", "housekeeping",
+];
+
+test("rules.json has every task type, and only valid values", () => {
+  expect(Object.keys(RULES.types).sort()).toEqual([...TASK_TYPES].sort());
+  for (const t of Object.values(RULES.types)) {
+    expect(["RTF", "RISEN", "CRISPE", "CO-STAR", "Investigate", "Spec", "Teach", "Plan"]).toContain(t.framework);
+    expect(["haiku", "sonnet", "opus", "fable"]).toContain(t.tier);
+    expect(["code_change", "answer", "plan", "document", "command"]).toContain(t.output);
+    expect(Object.keys(t.signals).length).toBeGreaterThan(0);
+  }
+});
+
+test("rules.json patterns have no edge spaces (the whole-word match would never fire)", () => {
+  const bad: string[] = [];
+  const walk = (o: unknown, path: string): void => {
+    if (typeof o === "string" && o !== o.trim()) bad.push(path);
+    else if (o && typeof o === "object")
+      for (const [k, v] of Object.entries(o)) {
+        if (k !== k.trim()) bad.push(`${path}.${k}`);
+        walk(v, `${path}.${k}`);
+      }
+  };
+  walk(RULES, "rules");
+  expect(bad).toEqual([]);
+});
+
+test("a design question that names its options is missing nothing", () => {
+  expect(classify("should we use Redis or Postgres for the session store?").missing).toEqual([]);
+});
+
+test("classify is fast: under 1 ms per prompt", () => {
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i++) for (const [, p] of BY_TYPE) classify(p);
+  expect((performance.now() - t0) / (200 * BY_TYPE.length)).toBeLessThan(1);
+});
