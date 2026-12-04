@@ -11,6 +11,7 @@ import {
   parsePick,
   prepare,
   send,
+  sendReason,
   usageDelta,
   writeLog,
   type Ready,
@@ -144,6 +145,12 @@ test("answers too long for a brief go as typed with the answers, and say why", a
   const p = ready(await prepare("fix the login", newSession(), { config, answers, classified: a.classified, haiku: false }));
   expect(p).toMatchObject({ reason: "brief too long", pass_through: false, asked: true });
   expect(p.text.startsWith("fix the login\n")).toBe(true);
+});
+
+test("the rewriter's reasons for sending without a brief are named", () => {
+  expect(sendReason("size: brief over 4,000 characters")).toBe("brief too long");
+  expect(sendReason("guard: added-fix")).toBe("rewrite refused");
+  expect(sendReason("nothing to add")).toBe("already clear");
 });
 
 test("an engine error sends the prompt as typed on the current model and says why", async () => {

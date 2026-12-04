@@ -184,9 +184,10 @@ export interface Ready {
   text: string;
   /** Sent as typed (control message, secret, --raw, or an engine error). */
   pass_through: boolean;
-  /** Why: the gate's pass reason, "raw", "error", "already clear", "brief", or "brief too long" (over the rewriter's
-   *  4,000-character cap even after dropping the scout summary and pointers: the prompt and answers go as typed). */
-  reason: PassReason | "raw" | "error" | "already clear" | "brief" | "brief too long";
+  /** Why: the gate's pass reason, "raw", "error", "already clear", "brief", "brief too long" (over the rewriter's
+   *  4,000-character cap even after dropping the scout summary and pointers) or "rewrite refused" (the rewriter's
+   *  guard refused its own brief). In the last two the prompt and the developer's answers go as typed. */
+  reason: PassReason | "raw" | "error" | "already clear" | "brief" | "brief too long" | "rewrite refused";
   /** The engine error that made this a pass-through, shown in one line (checklist 4.8). */
   error?: string;
   /** The prompt or the text sent looks like it holds a secret: send with a warning, log no text. */
@@ -217,6 +218,9 @@ export interface Ask {
 export type Prepared = Ready | Ask;
 
 const label = (t: TaskType) => t.replace(/_/g, " ");
+/** Why the rewriter sent the prompt (and any answers) instead of a brief. */
+export const sendReason = (r: string): Ready["reason"] =>
+  r.startsWith("size:") ? "brief too long" : r.startsWith("guard:") ? "rewrite refused" : "already clear";
 
 /** The steps before a turn. Never throws: on any engine error the prompt goes as typed on the current model. */
 export async function prepare(prompt: string, state: SessionState, opts: PrepareOptions): Promise<Prepared> {
@@ -256,6 +260,7 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       },
       opts.config,
     );
+    // ponytail: the 4,000-character cap covers the rewriter's text; the routing lines below add at most ~150.
     let text = rw.text;
     const added = rw.kind === "brief" ? [...rw.added] : [];
     const add = (tag: string, line: string, why: string) => {
@@ -278,7 +283,7 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       add("side_job", `${when} the ${label(c.second_type)} part to the ${s.delegate_to} subagent.`, s.reason);
     }
     return {
-      kind: "ready", prompt, text, pass_through: false, reason: rw.kind === "brief" ? "brief" : rw.reason.startsWith("size:") ? "brief too long" : "already clear",
+      kind: "ready", prompt, text, pass_through: false, reason: rw.kind === "brief" ? "brief" : sendReason(rw.reason),
       secret: hasSecret(prompt) || hasSecret(text), classified: c, decision, added,
       dropped: rw.kind === "brief" ? rw.dropped : [], model: decision.session_model, effort: decision.session_effort,
       asked: answers !== undefined, latency_ms: ms(),
