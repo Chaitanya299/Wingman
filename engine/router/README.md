@@ -86,9 +86,9 @@ passing a level, so an unsupported one is never sent.
 | E17 | A `tier_hint` of Fable that nobody asked for | Opus | R3 |
 | E18 | Chosen tier not allowed (Sonnet work, `allowed_models = ["haiku", "opus"]`) | Opus: up first, so quality never drops quietly | R6 |
 | E19 | Risky work, Opus not allowed, Fable allowed | Fable with `ask`: the floor needs it, and Fable needs the developer's yes | R3, R5, R6 |
-| E20 | Risky work and no allowed model at Opus or above | The highest allowed model with `ask`; the reason names the gap | R5, R6 |
-| E21 | The session's model was removed from `allowed_models` mid-task | `switch` to the task's allowed tier | R6, R9 |
-| E22 | A question about a risky topic ("explain how our auth works") | No floor: an answer changes nothing | R5 |
+| E20 | Risky work and no allowed model at Opus or above | The highest allowed model with `ask`; the reason names the gap, also on a forced mid-task switch | R5, R6, R9 |
+| E21 | The session's model was removed from `allowed_models` mid-task | `switch` to the task's allowed tier. If that is below the risk floor, `ask`, and the reason says both that the model is no longer allowed and the gap | R6, R9 |
+| E22 | A question about a risky topic ("explain how our auth works") with no second type | No floor: an answer changes nothing. A question whose second type is security or migration is E39 | R5 |
 | E23 | Side job that needs only the main job's result (migration + commit message) | Main on Opus; side `delegate` to helper on Haiku, `after_main: true` | R11 |
 | E24 | Side job that is independent (feature + summarise yesterday's logs) | Helper on Haiku, `after_main: false`, but only when `side_needs` is `nothing`. When unknown it runs after: always correct, only slower | R11 |
 | E25 | Side job that needs the main job's full context (fix + a test for it) | One brief in the main session (tests default to `context`) | R11 |
@@ -105,6 +105,7 @@ passing a level, so an unsupported one is never sent.
 | E36 | A delegated main job (codebase question to scout) with a writing side job, on an Opus session | Side compared with the session's Opus: builder on Sonnet after the main job; `session_model` stays Opus | R10, R11 |
 | E37 | DevOps or infra change below high risk | Its tier hint (Sonnet); at high risk (production config), Opus | R5 |
 | E38 | A low-tier main job (housekeeping, codebase question) with a security or migration second job, on no session, a Haiku session or a Sonnet session | The second job's floor lifts the session to Opus: `new_session` or `switch` (`ask` when the re-read passes `ask_above_tokens`, as E8), no side route, one brief. The main job is never delegated below the floor (on an Opus session it stays). With no allowed model at Opus, the highest allowed with `ask` (R6) | R5, R6, R9, R11 |
+| E39 | A codebase or concept question whose second type is security or migration | Opus, because of the second job. The router cannot tell a real fix from a question about it, so it errs on the safe side; a Haiku pick can set that second type (its list puts auth, secrets and permissions under security) | R5 |
 
 ## What Phase 3 adds, and where
 

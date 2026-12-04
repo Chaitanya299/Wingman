@@ -209,11 +209,13 @@ function placeMain(p: Choice, input: RouteInput, cfg: RouterConfig): { route: Ro
 
   // R9: the only mid-task switches.
   const forced = !cfg.allowed_models.includes(cur)
-    ? `${Name(cur)} is no longer allowed`
+    ? `${Name(cur)} is no longer allowed${p.ask ? `; ${p.why}` : ""}` // with the R6 gap when the floor is out of reach
     : p.honoured
       ? p.why
       : rank(cur) < rank(p.floor)
-        ? p.floorWhy
+        ? p.ask
+          ? p.why // R6 could not reach the floor: name the gap (E20)
+          : p.floorWhy
         : null;
   if (forced) {
     const t = s.context_tokens;

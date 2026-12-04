@@ -111,6 +111,8 @@ const ROWS: Row[] = [
     { route: { model: "sonnet", reason: expect.stringContaining("no allowed model at Opus") }, ask: true }, { allowed_models: ["haiku", "sonnet"] }],
   ["E21 session model no longer allowed switches, down without asking", { classified: cls(DEBUG), session: mid("fable", 400_000) },
     { route: { model: "opus", mode: "switch" }, ask: false }, { allowed_models: ["haiku", "sonnet", "opus"] }],
+  ["E21 a disallowed session model with risky work names both facts", { classified: cls(MIGRATION), session: mid("opus", 30_000) },
+    { route: { model: "sonnet", mode: "switch", reason: expect.stringMatching(/Opus is no longer allowed; no allowed model at Opus or above/) }, ask: true }, { allowed_models: ["haiku", "sonnet"] }],
   ["E22 an answer about a risky topic has no floor", { classified: cls({ task_type: "concept_question", risk: "high", domain: "security", output_kind: "answer", tier_hint: "sonnet" }), session: fresh },
     { route: { model: "sonnet" } }],
   ["E23 side job that needs the result runs after, on helper", { classified: cls({ ...MIGRATION, second_type: "housekeeping" }), session: fresh },
@@ -162,6 +164,10 @@ const ROWS: Row[] = [
     { route: { model: "opus", mode: "stay", delegate_to: null }, session_model: "opus", side: null }],
   ["E38 with no allowed model at Opus: the highest allowed, with ask", { classified: cls({ ...QUESTION, second_type: "security" }), session: fresh },
     { route: { model: "sonnet" }, ask: true, side: null }, { allowed_models: ["haiku", "sonnet"] }],
+  ["E39 a concept question whose second type is security goes to Opus for the second job", { classified: cls({ task_type: "concept_question", output_kind: "answer", tier_hint: "sonnet", second_type: "security" }), session: fresh },
+    { route: { model: "opus", mode: "new_session", reason: expect.stringContaining("security part") }, session_model: "opus", side: null }],
+  ["E20 a forced mid-task switch that cannot reach the floor names the gap", { classified: cls({ ...HOUSEKEEPING, second_type: "migration" }), session: mid("haiku", 30_000) },
+    { route: { model: "sonnet", mode: "switch", reason: expect.stringContaining("no allowed model at Opus") }, session_model: "sonnet", ask: true, side: null }, { allowed_models: ["haiku", "sonnet"] }],
 ];
 
 for (const [id, input, want, cfg] of ROWS) {
