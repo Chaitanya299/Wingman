@@ -1,0 +1,21 @@
+# Wingman config. Placeholders only; no real values yet.
+
+[budgets]
+# max_tokens_per_turn = 
+# max_usd_per_session = 
+
+[bypass]
+# prefix = "*"   # same as the prompt-enhancer plugin
+
+[routing]
+# tiers = ["haiku", "sonnet", "opus"]
+# [routing.policy]
+# simple = ""
+# standard = ""
+# hard = ""
+
+[prices]
+# per million tokens, USD
+# [prices.haiku]
+# input = 
+# output = 

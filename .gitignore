@@ -10,3 +10,10 @@ __pycache__/
 /alt/
 /probe/
 /docs/sprint/
+# Wingman Stage B: build output, dependencies, and prompt text (repo is public)
+node_modules/
+dist/
+evals/runs/
+evals/cases/
+evals/set/
+evals/**/*.jsonl

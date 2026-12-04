@@ -1,0 +1,14 @@
+{
+  "name": "wingman",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test ./engine ./drivers ./frameworks ./config ./claude ./evals ./bin",
+    "build": "bun build --compile bin/wingman --loader :ts --outfile dist/wingman"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.10",
+    "typescript": "^5"
+  }
+}

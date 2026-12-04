@@ -1,0 +1,1 @@
+# claude/hooks/ holds lifecycle hooks: ledger, compaction, output trimming
