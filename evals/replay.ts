@@ -25,6 +25,8 @@
 // Accepted (lead, round 6): the stafflo row's `ls *` can list file names outside the worktree; portfolio's agent-teams
 // env key and statusLine are the repo's own choices; with Jarvis's Read() deny rules, a compound `cd x && cat y` needs
 // approval, which -p denies.
+// Built-in tools that act outside the run are denied (lead, after the smoke run's init event listed 26 tools; plan/10:
+// runs stay silent and contained): see OUTSIDE_TOOLS.
 //   bun run evals/replay.ts --snapshot   one line per repo in the set: HEAD, worktrees, refs, stashes, status (read-only)
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -64,7 +66,16 @@ const DENIED_PREFIXES = ['npx claude-flow', 'npx @claude-flow', 'ollama pull', '
 // MCP servers that project settings pre-approve: claude-flow (portfolio; spawns agents; the developer, 5 Dec 2026: "Deny
 // in eval runs"), voicemode (Jarvis; speaks) and brain (Jarvis; reads files outside the worktree). No MCP server loads
 // anyway (--strict-mcp-config); the rules cover one that slips through.
-export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'mcp__claude-flow__*', 'mcp__voicemode__*', 'mcp__brain__*', 'Bash(rtk proxy *)',
+/** Built-in tools that reach outside the run, denied by bare tool name (`claude --help`: "Bash(git *) Edit"). The other
+ *  14 the smoke run listed (Bash, Read, Edit, Write, NotebookEdit, Task, ToolSearch, Skill, TaskStop, Monitor, ListAgents,
+ *  CronList, McpTaskCheck, ReportFindings) act inside it and stay. */
+export const OUTSIDE_TOOLS = [
+  'PushNotification', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'ScheduleWakeup',   // notify, or schedule work later
+  'PublishPlugin', 'ShareOnboardingGuide', 'DesignSync', 'SendMessage',                // publish, upload or message
+  'EnterWorktree', 'ExitWorktree',                                                     // worktrees in the shared .git
+  'Workflow',                                                                          // fans out many agents (cost)
+]
+export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', ...OUTSIDE_TOOLS, 'mcp__claude-flow__*', 'mcp__voicemode__*', 'mcp__brain__*', 'Bash(rtk proxy *)',
   ...DENIED_COMMANDS.flatMap((c) => [`Bash(${c})`, `Bash(${c} *)`, `Bash(rtk ${c})`, `Bash(rtk ${c} *)`]),
   ...DENIED_PREFIXES.flatMap((c) => [`Bash(${c}*)`, `Bash(rtk ${c}*)`])]
 export function claudeArgs(o: { allowedTools?: string[]; budgetUsd?: number; extraDeny?: string[]; settings?: string } = {}): string[] {

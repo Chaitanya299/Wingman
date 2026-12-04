@@ -95,6 +95,12 @@ test('flags: headless stream-json, pinned model and effort, narrow tools, never 
     for (const r of [`Bash(${c}*)`, `Bash(rtk ${c}*)`]) expect(deny).toContain(r)
   }
   for (const r of ['mcp__voicemode__*', 'mcp__brain__*']) expect(deny).toContain(r)
+  // built-in tools that act outside the run (names as the smoke run's init event lists them), bare tool-name rules
+  for (const t of ['PushNotification', 'RemoteTrigger', 'CronCreate', 'CronDelete', 'ScheduleWakeup', 'PublishPlugin',
+    'ShareOnboardingGuide', 'DesignSync', 'SendMessage', 'EnterWorktree', 'ExitWorktree', 'Workflow']) expect(deny).toContain(t)
+  // and the ones that act inside it are not denied as a whole (Bash keeps its narrower command rules)
+  for (const t of ['Bash', 'Read', 'Edit', 'Write', 'NotebookEdit', 'Task', 'ToolSearch', 'Skill', 'TaskStop', 'Monitor',
+    'ListAgents', 'CronList', 'McpTaskCheck', 'ReportFindings']) expect(deny).not.toContain(t)
   expect(deny.every((r) => !r.includes(','))).toBe(true)
 })
 
