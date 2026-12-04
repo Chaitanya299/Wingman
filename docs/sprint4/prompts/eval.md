@@ -32,7 +32,7 @@ Import the Python helpers from a small Python script in evals/, the way fair.py 
 </reuse>
 
 <constraints>
-- Runs use the Claude plan sign-in. Start every run with the environment child_env() builds: no ANTHROPIC_API_KEY, and no CLAUDE* variables except CLAUDE_CODE_OAUTH_TOKEN. Never use --bare. Never set EVAL_PROMPT_ENHANCER_MODE: it would switch the installed prompt-enhancer plugin on inside your runs.
+- Runs use the Claude plan sign-in. Start every run with the environment child_env() builds: no ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE, and no CLAUDE* variables except CLAUDE_CODE_OAUTH_TOKEN. Never use --bare. Never set EVAL_PROMPT_ENHANCER_MODE: it would switch the installed prompt-enhancer plugin on inside your runs.
 - Test project: Jarvis, at ~/jarvis. Never modify its main checkout. Make worktrees with git -C ~/jarvis worktree add ~/jarvis-worktrees/<id>, and remove them when a run ends.
 - Jarvis's history starts with one commit made on 4 December 2026. Every replay starts from that commit or a later one, not from the state a prompt was first typed against.
 - Jarvis's checks are self-check scripts: python3 tests/test_<name>.py. A worktree has no .venv, because .venv/ is git-ignored; some tests need ~/jarvis/.venv/bin/python.

@@ -24,8 +24,8 @@ If a session is compacted or restarted, read this file and `handoffs/` first.
 | --- | --- | --- | --- | --- | --- |
 | P0-1 Project setup | setup (Sonnet) | — | done (review passed on round 2; round 1 found the build ran nothing, fixed with --loader :ts) | `0585285` | bun run test 2 pass; dist/wingman runs; tsc clean; claude plugin test 419 pass |
 | P0-2 Verify flags, hooks and file formats | docs-checker (Sonnet) | P0-1 | done (14 items; 15 plan changes listed; one wrong value corrected on request) | see `git log -- docs/sprint4/verified-flags.md` | no code; lead spot-checked permission modes, desktop variables and three hooks claims against the docs |
-| P0-3 Fix the plan from verified-flags.md; write engine/types.ts | lead (Opus) | P0-2 | in progress | | |
-| P0-4 Evaluation set, replay harness, baseline | eval (Opus) | P0-3 | part 1 in progress (set, checks, harness; no live runs), started beside P0-2 at the developer's word: "do everything as planned parallely" | | |
+| P0-3 Fix the plan from verified-flags.md; write engine/types.ts | lead (Opus) | P0-2 | built; review round 1 needs changes (11 findings, 9 fixed, 2 left to the developer), round 2 needs changes (1 finding: secrets in the decision log, fixed). Two rounds failed, so waiting on the developer: commit or review again | | bun run test 4 pass; tsc clean |
+| P0-4 Evaluation set, replay harness, baseline | eval (Opus) | P0-3 | part 1 built (extraction, 12 prompts with checks, replay harness, fake claude; no live runs), in review. Blocked: only 12 of 60 prompts fit Jarvis at a17158a, none bug-fix or feature; asked the developer | | bun run test 13 pass; tsc clean; lead reran --check-baseline (12 of 12 fail first) and a fake replay (0 worktrees left) |
 | P0-5 Three switch tests (evals/switch-tests.md) | eval (Opus) | P0-4 | not started | | |
 | Phase 0 gate: baseline repeats across three runs | lead | P0-5 | not started | | |
 

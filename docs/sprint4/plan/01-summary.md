@@ -10,8 +10,8 @@ Hooks were the first design, built as the plugin in `prompt-enhancer/`. Two docu
 
 | Requirement | Limit with hooks | How the entry point delivers it |
 | --- | --- | --- |
-| Rewrite the prompt before Claude sees it | A prompt-submit hook in settings can block a prompt or add context beside it. It [cannot replace the prompt](https://code.claude.com/docs/en/hooks). The plugin in this folder is a mod, and its `prompt.submit` hook can replace the text: rewrite mode did so under ADR-0007 | `wingman` composes the message itself, so the rewritten prompt is what Claude receives |
-| Choose the model per prompt | No settings hook can change the model. Whether a mod can is not yet checked; the docs checker settles it in P0-2 | `wingman` passes `--model` on each turn |
+| Rewrite the prompt before Claude sees it | A prompt-submit hook in settings can block a prompt or add context beside it. It [cannot replace the prompt](https://code.claude.com/docs/en/hooks); it only adds `additionalContext` beside it. The plugin in this folder is a mod, and its `prompt.submit` hook can replace the text: rewrite mode did so under ADR-0007 | `wingman` composes the message itself, so the rewritten prompt is what Claude receives |
+| Choose the model per prompt | No settings hook can change the model. A mod's `prompt.submit` cannot either: its input and result have no `model` field. A mod's `turn.step` can send one request to another model, and `agent.spawn` can set a subagent's model | `wingman` passes `--model` on each turn |
 | Pick a framework per task | Not a platform limit | One internal slot schema with eight frameworks: RTF, RISEN, CRISPE and CO-STAR, plus four of our own |
 
 One cost survives the change. Each model has its own prompt cache, so after a switch the next request [recomputes the full conversation uncached](https://code.claude.com/docs/en/agent-sdk/configuration) at the new model's rates. The router therefore prices each switch before making it. Section 8 has the rule.

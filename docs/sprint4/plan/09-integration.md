@@ -73,7 +73,8 @@ The plugin `prompt-enhancer@promptenh-local` is enabled for every project on thi
 
 The plugin skips headless runs on purpose (`isHeadless()` and `sessionSkip()` in `prompt-enhancer/hooks/register.js`), so it does not touch Wingman's turns. That holds only if the run's environment looks headless:
 
-- Start every `claude -p` with the environment `child_env()` builds: no `ANTHROPIC_API_KEY`, and none of the `CLAUDE*` variables a desktop session passes down, except `CLAUDE_CODE_OAUTH_TOKEN`. A leftover `CLAUDE_CODE_ENTRYPOINT=claude-desktop` makes the plugin act on the run.
+- Start every `claude -p` with the environment `child_env()` builds: no `ANTHROPIC_API_KEY`, and none of the `CLAUDE*` variables a desktop session passes down, except `CLAUDE_CODE_OAUTH_TOKEN`. A leftover `CLAUDE_CODE_ENTRYPOINT=claude-desktop` makes the plugin act on the run. The same rule drops `CLAUDE_CODE_SIMPLE`, which at `1` acts as bare mode and loses the plan sign-in (it is `0` on this machine). `child_env()` keeps `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_PROFILE`, which outrank the sign-in; Wingman's port drops them too (neither is set here). The desktop-app variable names are observed locally, not documented.
+- Set any variable Wingman needs on the child, such as `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1`, after `child_env()`, which would otherwise drop it.
 - Never set `EVAL_PROMPT_ENHANCER_MODE`. It forces the plugin on, even in headless runs.
 
 Plain `claude` keeps working as before, with the plugin.
@@ -96,11 +97,12 @@ claude -p "$REWRITTEN_PROMPT" --resume "$SESSION_ID" \
   --output-format json
 ```
 
-The JSON result carries the answer, the session id for the next turn and the total cost. Five points shape the driver:
+The JSON result carries the answer, the session id for the next turn and the total cost. Field names are in `docs/sprint4/verified-flags.md` row 2: `usage` is snake_case (`cache_read_input_tokens`), `modelUsage[model]` is camelCase (`cacheReadInputTokens`, `costUSD`). On a resume `total_cost_usd` is the whole session's total, so a turn's cost is the new total minus the previous one. `modelUsage` counts subagents; `usage` does not. Five points shape the driver:
 
-- **Signed in, no key.** Runs use the Claude Code sign-in already on the machine. `wingman` removes any `ANTHROPIC_API_KEY` from the environment of the runs it starts, because headless mode always uses a key when one is present. On 4 December 2026 no key was set in the developer's shell. For a machine without a browser, `claude setup-token` creates a one-year token tied to the plan.
+- **Signed in, no key.** Runs use the Claude Code sign-in already on the machine. `wingman` removes any `ANTHROPIC_API_KEY` from the environment of the runs it starts, because headless mode always uses a key when one is present. `--bare` would also ignore `CLAUDE_CODE_OAUTH_TOKEN`. On 4 December 2026 no key was set in the developer's shell. For a machine without a browser, `claude setup-token` creates a one-year token tied to the plan.
 - **The plugin stays out.** The run's environment follows the `child_env()` rule above.
-- **Never bare mode.** Bare mode skips the plan sign-in, and it also skips CLAUDE.md, skills, subagents and hooks. `wingman` needs all of them, so it never uses it.
+- **Never bare mode.** Bare mode skips the plan sign-in, and it also skips CLAUDE.md, skills, subagents and hooks. `wingman` needs all of them, so it never uses it. The docs say `--bare` will become the default for `-p` in a future release, so the driver's smoke test checks that the project's agents and hooks loaded.
+- **Subagents share the run's mode.** Under `--permission-mode acceptEdits` every subagent runs in `acceptEdits` and ignores its own `permissionMode`, so no agent can be stricter than the run. The reviewer is read-only by instruction only.
 - **No live approvals.** A headless run denies a tool call that needs approval and that nothing pre-approved. `wingman` sets a permission mode and a short allow-list up front, shows any denial, and offers to run the turn again with that tool allowed.
 - **The cache outlives the process.** Section 7 explains why a resumed run still reads from the cache.
 
@@ -114,7 +116,7 @@ The classifier and the rewriter sometimes need a model. With no API key, that ca
 | Haiku through Claude Code | A separate small session on Haiku, with project settings and tools switched off | When the rules are unsure |
 | Local model | A small model running on the developer's own machine | Optional. It uses no plan allowance, and nothing leaves the machine |
 
-`tools/judge/judge.py` already makes this kind of call. It runs `claude -p --model haiku --system-prompt <instructions>` with the prompt on standard input, the flags in its `ISOLATION` list (`--safe-mode --tools "" --disable-slash-commands --strict-mcp-config --no-session-persistence --output-format json`), and the `child_env()` environment. Stage B ports that call to TypeScript once the docs checker has confirmed those flags.
+`tools/judge/judge.py` already makes this kind of call. It runs `claude -p --model haiku --system-prompt <instructions>` with the prompt on standard input, the flags in its `ISOLATION` list (`--safe-mode --tools "" --disable-slash-commands --strict-mcp-config --no-session-persistence --output-format json`), and the `child_env()` environment. Stage B ports that call to TypeScript; P0-2 confirmed all six flags. One gap: the docs do not say whether `--system-prompt` still applies under `--safe-mode`. judge.py's runs show it does, but that is behaviour, not a documented guarantee.
 
 The Haiku call counts against the plan's limits and starts more slowly than a direct API call. One community tool [estimates about 5 seconds through the command line](https://github.com/AnotherSamWithADream/prompt-preflight), against 1 to 3 through the API. `wingman` keeps the call rare.
 
@@ -127,7 +129,7 @@ The Haiku call counts against the plan's limits and starts more slowly than a di
 | Classifier result | Inside the engine | `task_type`, `size`, `risk`, `confidence`, `missing`, `mentions`, `topic_shift` |
 | Route | Inside the engine | `model`, `effort`, `mode` (stay, switch, delegate, new session), `switch_cost_estimate`, `reason` |
 | Ledger entry | Engine and hooks to disk | `goal`, `decisions`, `files_changed`, `checks`, `open_questions`, timestamps |
-| Decision log event | Engine to disk | Session and turn ids, classifier result, route, characters added, enhancer latency, pass-through flag, actual cost |
+| Decision log event | Engine to disk | Session and turn ids, classifier result, route, characters added, enhancer latency, pass-through flag, whether Wingman asked a question, actual cost, cache-read and cache-write tokens per model, start-up time; prompt and rewrite text unless `--no-text` or the prompt looks like it holds a secret |
 
 ### Supporting files in the target project
 
@@ -148,6 +150,8 @@ Find what was asked. Report conclusions first, then the files and line reference
 Keep the report under 300 words. Do not propose changes.
 ```
 
+The built-in Explore agent runs on the main session's model, Opus on most turns, so a codebase question could skip the Sonnet scout. The driver sets `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1` on every run (v2.1.198+) and its smoke test checks that this works in `-p`. If it does not, Wingman adds an agent named `Explore` with `model: sonnet`, which overrides the built-in.
+
 The hooks handle context housekeeping only. None of them touches the prompt or the model.
 
 ```json
@@ -156,14 +160,14 @@ The hooks handle context housekeeping only. None of them touches the prompt or t
     "SessionStart": [{ "matcher": "compact", "hooks": [{ "type": "command", "command": "wingman hook session-start" }] }],
     "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "wingman hook trim-output" }] }],
     "SubagentStart": [{ "hooks": [{ "type": "command", "command": "wingman hook subagent-start" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "wingman hook stop", "async": true }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "wingman hook stop" }] }],
     "PreCompact": [{ "hooks": [{ "type": "command", "command": "wingman hook pre-compact" }] }],
     "PostCompact": [{ "hooks": [{ "type": "command", "command": "wingman hook post-compact" }] }]
   }
 }
 ```
 
-The stop hook runs in the background so ledger writes never delay the developer. A background hook cannot block, so a team that wants the check enforced adds a second, blocking stop hook.
+The stop hook runs synchronously: in `-p`, an async hook still running at teardown is killed (outcome `cancelled`), which would lose the ledger write on every turn. It only appends to the ledger, so it stays fast. A team that wants the check enforced adds a second stop hook that blocks. `trim-output` rewrites the Bash command (`updatedInput`) so it prints only the useful tail; a PreToolUse hook cannot change a tool's result (that is PostToolUse `updatedToolOutput`).
 
 ### Commands
 
@@ -182,6 +186,6 @@ wingman eval               # replay the evaluation set
 - **Secrets.** Prompts matching key or token patterns are never sent to the classifier.
 - **Untrusted text.** Pointers come from the local repository only. The brief never copies instructions out of fetched web pages or tool output.
 - **Permissions.** Stage B pre-approves a short allow-list and never bypasses permission checks.
-- **Privacy.** Classifier calls go to the same Anthropic account as the session. The decision log stores metadata by default, not prompt text.
+- **Privacy.** Classifier calls go to the same Anthropic account as the session. The decision log keeps prompt text on this machine only, in a git-ignored path, deleted after 30 days; `--no-text` turns it off (Section 12, "Logging prompt text").
 - **Public repo.** The repo's origin is public. Anything that holds prompt text or transcripts (the evaluation set, run output, the decision log, session ledgers) goes in a git-ignored path, added to `.gitignore` before the first write.
 - **Off switch.** The bypass prefix sends one prompt as typed, and `wingman --raw` turns rewriting and routing off for a session.

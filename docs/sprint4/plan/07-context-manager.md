@@ -14,7 +14,7 @@ The context manager keeps the main conversation small and accurate, because Clau
 | 4. Conversation | File reads, tool output, Claude's replies | As Claude works | Trimming noisy tool output; delegating heavy reads; suggesting a clear or compact |
 | 5. Outside the window | Session ledger, spec and plan files, the decision log | Read back only when needed | Writing and re-injecting it at the right moments |
 
-The documented targets behind layer 1 and 2: CLAUDE.md under 200 lines, a skill description capped at 1,536 characters in the listing, and a skill body under 500 lines ([memory](https://code.claude.com/docs/en/memory), [skills](https://code.claude.com/docs/en/skills)).
+The documented targets behind layer 1 and 2: CLAUDE.md under 200 lines, a skill's `description` and `when_to_use` together capped at 1,536 characters in the listing, and a skill body under 500 lines ([memory](https://code.claude.com/docs/en/memory), [skills](https://code.claude.com/docs/en/skills)).
 
 ### Lifecycle: which hook does what
 
@@ -40,7 +40,9 @@ flowchart LR
 | PreCompact hook | Prints what the summary must keep: changed files, check commands, open decisions | Its output is used as instructions for the compaction summary |
 | PostCompact hook | Saves the generated summary into the ledger | The hook receives the summary text |
 
-Headless runs load a project's hooks unless bare mode is used, so these hooks work in Stage B as they are. The same holds for the project's own hooks. Jarvis already runs voice hooks on Stop and a progress ticker on every tool call (Section 9). Wingman's hooks are added beside them, in a Jarvis worktree, and must not depend on running first or alone.
+Documented limits: `additionalContext` over 10,000 characters is saved to a file and Claude sees only the path and a 2,000-character preview, so the ledger re-injection stays under 10,000 characters. PreCompact stdout is cut at 10,000 characters. PreToolUse can replace a tool's input, not its result. PostCompact receives `compact_summary` and has no decision control. SubagentStart can only add `additionalContext`.
+
+Headless runs load a project's hooks unless bare mode is used, so these hooks work in Stage B as they are. In `-p`, an async hook still running when the run ends is killed (outcome `cancelled`), so the Stop hook writes the ledger synchronously; an append is fast. The same holds for the project's own hooks. Jarvis already runs voice hooks on Stop and a progress ticker on every tool call (Section 9). Wingman's hooks are added beside them, in a Jarvis worktree, and must not depend on running first or alone.
 
 ### The session ledger
 
@@ -63,7 +65,7 @@ This follows how Claude Code itself works. Anthropic's context engineering artic
 | New prompt is unrelated to the session so far | Clear and start a new session | Stale context costs tokens on every later message |
 | Second correction on the same issue | Clear, then reuse the improved prompt the ledger suggests | Failed attempts clutter the context |
 | Context is filling and the task just ended | Continue in a new session that opens with the ledger summary | A fresh session re-reads nothing and carries only what matters |
-| Prompt asks to investigate broadly | Delegate the reading to a scout subagent | The file reads stay out of the main window |
+| Prompt asks to investigate broadly | Delegate the reading to a scout subagent (the built-in Explore is turned off, Section 9) | The file reads stay out of the main window |
 | Large feature with open questions | Interview, write a spec file, implement in a fresh session | The new session starts with clean context and a written spec |
 
 ### Protecting the prompt cache

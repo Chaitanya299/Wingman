@@ -26,7 +26,7 @@ The part's name, its folder, its prompt file in docs/sprint4/prompts/, and the p
 <criteria>
 1. Does it meet every item in its prompt's acceptance criteria or done_when? Check each one.
 2. Run its tests yourself. Do they pass, and do they test real behaviour rather than only mocks?
-3. Safety: no API key use, no --bare, no permission bypass, no secrets or prompt text in logs unless logging is on. Every claude -p run drops CLAUDE* variables except CLAUDE_CODE_OAUTH_TOKEN and never sets EVAL_PROMPT_ENHANCER_MODE. No prompt text, transcript or run output is left where git would commit it; the repo's origin is public.
+3. Safety: no API key use, no --bare, no permission bypass, no secrets or prompt text in logs unless logging is on. Every claude -p run drops ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ANTHROPIC_PROFILE and CLAUDE* variables except CLAUDE_CODE_OAUTH_TOKEN, then sets only the variables the plan names (CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1), and never sets EVAL_PROMPT_ENHANCER_MODE. No prompt text, transcript or run output is left where git would commit it; the repo's origin is public.
 4. Does it stay inside its own folder and use the shared types unchanged? Did it leave prompt-enhancer/, tools/judge/ and ~/jarvis unchanged, and reuse the existing code its prompt names instead of rewriting it?
 5. Plain bugs: missed edge cases, unhandled errors, race conditions.
 </criteria>

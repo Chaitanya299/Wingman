@@ -28,7 +28,7 @@ The harness runs every prompt in three arms, each in its own git worktree: plain
 
 | Item | Where it is |
 | --- | --- |
-| Past transcripts | `~/.claude/projects/<folder path with / turned into ->/*.jsonl`, one folder per project; 52 project folders on 4 December 2026. Jarvis's are in `~/.claude/projects/-Users-me-jarvis/`. The docs checker confirms the format in P0-2 |
+| Past transcripts | `~/.claude/projects/<folder path with every non-alphanumeric character turned into ->/*.jsonl` (cut to 200 characters plus a hash when longer), one folder per project; 52 project folders on 4 December 2026. Jarvis's are in `~/.claude/projects/-Users-me-jarvis/`. The docs call the entry format internal and unstable, so the harness reads cost from the `json` result of its own runs and treats transcript parsing as best effort, pinned to the 2.1.332 shape |
 | Test project | Jarvis, at `~/jarvis`. It became a git repo on 4 December 2026, with one commit of its state that day. Its `.gitignore` keeps out the `.venv/`, the dashboard token, `config/*.env`, a named pipe, logs and tool state |
 | Worktrees | `~/jarvis-worktrees/<id>`, made with `git -C ~/jarvis worktree add`. Never inside `~/jarvis` itself, and never a run in the main checkout |
 | Jarvis checks | Its tests are self-check scripts: `python3 tests/test_<name>.py`. Some need the packages in `~/jarvis/.venv`, which a worktree does not have, because `.venv/` is git-ignored |

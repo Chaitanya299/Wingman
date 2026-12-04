@@ -39,12 +39,12 @@ Two requirements have no task yet (marked **none**). The lead raises them with t
 | 6.13 | 6 | The classifier returns the JSON shape in Section 6; rules and the Haiku call return the same shape | P0-3, P1-1, P1-5 | not checked |
 | 6.14 | 6 | Techniques live where the table puts them; for example, chain of thought is set through effort, not a prompt line | P1-2, P1-4 | not checked |
 | 7.1 | 7 | `wingman doctor` flags always-loaded context: length, duplication, content better moved to a skill or a path-scoped rule | P2-1 | not checked |
-| 7.2 | 7 | Doctor limits: CLAUDE.md over 200 lines, a skill description over 1,536 characters, a skill body over 500 lines | P2-1 | not checked |
+| 7.2 | 7 | Doctor limits: CLAUDE.md over 200 lines, a skill's description plus when_to_use over 1,536 characters, a skill body over 500 lines | P2-1 | not checked |
 | 7.3 | 7 | Before each turn, the brief carries up to five pointers; a new task opens a fresh session with the ledger summary | P2-1 | not checked |
 | 7.4 | 7 | SessionStart with the compact matcher re-injects the ledger | P2-1 | not checked |
 | 7.5 | 7 | PreToolUse on Bash trims test and log output to the useful tail | P2-1 | not checked |
 | 7.6 | 7 | SubagentStart gives a subagent the goal and constraints | P2-1 | not checked |
-| 7.7 | 7 | Stop, async, appends decisions, changed files and check commands to the ledger | P2-1 | not checked |
+| 7.7 | 7 | Stop, synchronous, appends decisions, changed files and check commands to the ledger | P2-1 | not checked |
 | 7.8 | 7 | PreCompact says what the summary must keep; PostCompact saves the summary into the ledger | P2-1 | not checked |
 | 7.9 | 7 | Ledger: one small Markdown file per session holding goal, decisions, files changed, checks and open questions; outside the context window and out of git | P2-1 | not checked |
 | 7.10 | 7 | Pointers come from text search and git, at most five paths, no embedding index | P2-1 | not checked |
@@ -62,23 +62,25 @@ Two requirements have no task yet (marked **none**). The lead raises them with t
 | 8.9 | 8 | When one model family's limit is hit, the router moves to a tier in another family | P3-1 | not checked |
 | 8.10 | 8 | Every run carries a budget cap through the headless budget flag | P1-3, P3-1 | not checked |
 | 8.11 | 8 | Each turn's cache-read and cache-write tokens per model go into the decision log | P1-3, P1-6 | not checked |
+| 8.12 | 8 | The router never passes an effort level the chosen model does not accept | P1-4 | not checked |
 | 9.1 | 9 | Layout: Stage B folders in the project root beside the earlier work; Bun package named `wingman` | P0-1 | not checked |
 | 9.2 | 9 | Bun's tests do not run `prompt-enhancer/tests/`, which still pass under `claude plugin test` | P0-1 | not checked |
 | 9.3 | 9 | Earlier code is imported or ported as the reuse table says, and `prompt-enhancer/` and `tools/judge/` stay unchanged | P0-4, P1-1, P1-2, P1-3, P1-5 | not checked |
 | 9.4 | 9 | Every `claude -p` runs with the `child_env()` environment and never sets `EVAL_PROMPT_ENHANCER_MODE`, so the installed plugin stays out | P0-4, P1-3, P1-5 | not checked |
 | 9.5 | 9 | First turn without `--resume`, later turns with it; the result gives the answer, the session id and the total cost | P1-3 | not checked |
-| 9.6 | 9 | `ANTHROPIC_API_KEY` is removed from every run's environment; `--bare` is never used | P1-3, P1-5, P0-4 | not checked |
+| 9.6 | 9 | `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_PROFILE` are removed from every run's environment; `--bare` is never used | P1-3, P1-5, P0-4 | not checked |
 | 9.7 | 9 | A denied tool call is shown, with an offer to run the turn again with that tool allowed | P1-3, P1-6 | not checked |
 | 9.8 | 9 | Enhancer model calls: rules first, then Haiku through Claude Code with project settings and tools off (a local model is optional) | P1-5 | not checked |
 | 9.9 | 9 | Data contracts: turn request, turn result, classifier result, route, ledger entry, decision log event, with the listed fields | P0-3 | not checked |
 | 9.10 | 9 | `claude/agents/`: scout (Sonnet), builder (Sonnet), helper (Haiku), reviewer (Opus), added to the target project's `.claude/` | lead (files, 4 Dec 2026); P1-3 driver (copy into the target) | built, not checked |
 | 9.11 | 9 | `claude/skills/interview/SKILL.md`: `/interview` asks questions, then writes a spec file | lead (file, 4 Dec 2026); P1-3 driver (copy into the target) | built, not checked |
-| 9.12 | 9 | Hook config: SessionStart (compact), PreToolUse (Bash), SubagentStart, Stop (async), PreCompact, PostCompact, each running `wingman hook ...`; no hook touches the prompt or the model | P2-1 | not checked |
+| 9.12 | 9 | Hook config: SessionStart (compact), PreToolUse (Bash), SubagentStart, Stop (synchronous), PreCompact, PostCompact, each running `wingman hook ...`; no hook touches the prompt or the model | P2-1 | not checked |
 | 9.13 | 9 | Commands: `wingman`, `--review`, `--auto`, `--raw`, `new`, `run` with `--max-budget-usd` and JSON out, `doctor`, `eval` | P1-6, P2-1 (doctor) | not checked |
 | 9.14 | 9 | Pointers come from the local repo only; the brief never copies instructions from fetched pages or tool output | P1-2, P2-1 | not checked |
-| 9.15 | 9 | The decision log stores metadata by default, not prompt text | P1-6 | not checked |
+| 9.15 | 9 | The decision log keeps prompt text only on this machine, in a git-ignored path; `--no-text` leaves it out, and a prompt that looks like it holds a secret is never logged | P1-6 | not checked |
 | 9.16 | 9 | Prompt text, transcripts, run output and ledgers live in git-ignored paths | P0-1, P0-4, P1-6, P2-1 | not checked |
 | 9.17 | 9 | Off switch: the bypass prefix sends one prompt as typed; `--raw` turns rewriting and routing off for a session | P1-6 | not checked |
+| 9.18 | 9 | Every run sets `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1` after `child_env()`; the smoke test shows it works in `-p` and that the project's agents and hooks loaded | P1-3 | not checked |
 | 10.1 | 10 | Measured per turn or task: verified success, correction turns, cost per completed task, characters added, enhancer latency p50 and p95, start-up time p50 and p95 (with and without MCP servers), pass-through and question rates, cache hit ratio, classifier accuracy | P0-4, P1-6, P1-7 | not checked |
 | 10.2 | 10 | 60 to 100 real prompts from the developer's transcripts across the 20 types, scrubbed of secrets, labelled, skimmed by the developer, each with a snapshot and a pass or fail check | P0-4 | not checked |
 | 10.3 | 10 | Three arms (plain on the default model, rewritten, rewritten with routing), each in its own Jarvis worktree, headless with JSON output, three runs each | P0-4, P1-7, P3-2 | not checked |

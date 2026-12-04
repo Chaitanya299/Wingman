@@ -52,7 +52,7 @@ Read it top to bottom. The developer types into `wingman`, which rewrites the pr
 | How a turn runs | A new `claude -p` process resumes the session |
 | Rewriting | `wingman` passes the rewritten prompt as the run's prompt |
 | Model per turn | `--model` on the resume |
-| Effort per turn | `--effort` on the run |
+| Effort per turn | `--effort` on the run: `low`, `medium`, `high`, `xhigh` or `max` (and `ultracode`). Available levels depend on the model, so the router checks the level against the model |
 | Tool approvals | None live. A permission mode and an allow-list are set up front; anything else is denied |
 | Claude's own questions | No one is there to answer |
 | Output | Arrives when the run ends, or as a JSON event stream |
@@ -124,6 +124,6 @@ Stage B is a small program around one documented command, so it can be in develo
 
 | Option | Why not |
 | --- | --- |
-| Hooks only | A settings hook cannot replace the prompt or change the model. The plugin's mod hook can replace the text (Section 1); whether a mod can choose the model is checked in P0-2. Hooks stay in the design for context housekeeping only |
+| Hooks only | A settings hook cannot replace the prompt or change the model. The plugin's mod hook can replace the text (Section 1), but `prompt.submit` cannot choose the model; a mod can only switch one request (`turn.step`) or a subagent (`agent.spawn`). Hooks stay in the design for context housekeeping only |
 | A local proxy that edits API requests | Anthropic's [gateway page](https://code.claude.com/docs/en/llm-gateway) says it does not endorse, maintain or audit third-party gateways, and that features break when a gateway lags behind Claude Code. The screen would also show a model that is not the one answering |
 | Slash commands, one per tier | Supported, but the developer does the routing by hand, and the rewriting is limited to fixed templates |

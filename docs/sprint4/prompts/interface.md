@@ -30,7 +30,7 @@ A simple, fast terminal loop: read a prompt, run it through the gate, classifier
 - Split jobs show as numbered jobs with their model, and one key merges them back.
 - When the classifier asks a question, show it and wait for the answer before rewriting.
 - The bypass prefix * sends one prompt as typed, with the * removed. Use the installed plugin's rule from prompt-enhancer/hooks/lib.js: gate() returns "bypass" only for a single leading *, so "**bold**" is not a bypass, and stripBypass() removes it.
-- Decision log: one line per turn with framework, tier, tokens, cost and timings. Prompt text is saved only on this machine, in a path git ignores, deleted after 30 days, and --no-text turns it off.
+- Decision log: one line per turn with framework, tier, tokens, cost and timings. Prompt text is saved only on this machine, in a path git ignores, deleted after 30 days, and --no-text turns it off. A prompt that looks like it holds a secret is never saved.
 - If any engine step errors or runs too long, send the original prompt on the current model and say so in one line.
 </acceptance_criteria>
 

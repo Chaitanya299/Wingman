@@ -85,6 +85,7 @@ Anthropic publishes measured results for these patterns, and they argue for a ca
 | New session for a new task | B and A | The whole task | Nothing to re-read; project context is cached afresh |
 | `--effort`, or a runtime effort setting | B and A | Turn or session | Kept on current models with an API key or a Claude plan |
 | Subagent `model` field | B and A | One delegated piece | Parent cache untouched; the subagent builds its own |
+| Mod `turn.step` or `agent.spawn` hook | A, or a plugin | One request, or one subagent | A switch like any other. Not used in Stage B |
 | Fallback model option | A | When the main model is overloaded | A switch like any other |
 | Advisor model | B and A | Decision points Claude chooses | Toggling keeps the cache; each consult re-reads the transcript uncached. Experimental |
 
@@ -95,5 +96,6 @@ Anthropic publishes measured results for these patterns, and they argue for a ca
 - **Never route risky work down.** Changes to authentication, migrations, payments or infrastructure stay on the Expert tier or higher.
 - **Fall back across model families.** When the plan's limit for one model family is reached, the router moves to a tier in another family. Anthropic's cost page says a switch outside the limited family keeps the developer working.
 - **Cap each run.** Every run carries a budget limit, through the headless budget flag. On a plan the figure is a list-price estimate, used as a ceiling on how much one run may consume.
+- **Check effort against the model.** Effort levels are `low`, `medium`, `high`, `xhigh` and `max` (`ultracode` also exists; Wingman does not pick it), and the levels a model accepts depend on the model, so the router never passes one the chosen model lacks.
 - **Log the real numbers.** Each turn's cache-read and cache-write tokens per model go into the decision log, so the switch-cost estimate can be checked against what happened.
 - **Re-check at each model release.** Anthropic notes that capability gaps and price ratios move with every release.

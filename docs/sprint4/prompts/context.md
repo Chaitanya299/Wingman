@@ -30,15 +30,15 @@ Keep each session's context small and useful: save what matters outside the cont
 - Session ledger: one small Markdown file per session, kept outside the context window and out of git. It holds five things: the current goal, decisions made and why, files changed, the commands that verify the work, and open questions.
 - Hooks, as listed in plan/07:
   - SessionStart with the compact matcher re-injects the ledger.
-  - PreToolUse on Bash trims noisy output, such as long test logs, keeping failures and the summary.
+  - PreToolUse on Bash rewrites noisy commands, such as long test runs, so they print only failures and the summary. PreToolUse can change the input only (updatedInput), not the result.
   - SubagentStart passes only the context the subagent needs.
-  - Stop runs async, updates the ledger and runs the check command.
+  - Stop runs synchronously (in -p an async hook still running at teardown is killed), updates the ledger and runs the check command.
   - PreCompact says what to keep.
   - PostCompact saves the summary.
 - Anything a hook adds stays under 10,000 characters. Aim for far less.
 - Pointers: give file paths and symbols instead of pasting file contents.
 - Fresh-session handover: wingman new starts a session that opens with the ledger summary.
-- wingman doctor checks the always-loaded context: warns if CLAUDE.md passes 200 lines, if a skill description passes 1,536 characters, or if a skill body passes 500 lines. It suggests what to cut but never edits files itself.
+- wingman doctor checks the always-loaded context: warns if CLAUDE.md passes 200 lines, if a skill's description and when_to_use together pass 1,536 characters, or if a skill body passes 500 lines. It suggests what to cut but never edits files itself.
 - Every hook fails open: on error or timeout it does nothing and the turn goes on.
 </acceptance_criteria>
 

@@ -39,6 +39,7 @@ Build Phase 1 now. Shape the code so Phase 3 slots in without a rewrite.
 - A side job on a lower tier goes to the helper subagent, never to a main-session switch.
 - Ask before an upward switch whose estimated re-read is bigger than the configured size.
 - Every decision returns model, effort, delegate_to and a one-line reason for the review screen.
+- Never pass an effort level the chosen model does not accept; available levels depend on the model.
 </acceptance_criteria>
 
 <before_coding>

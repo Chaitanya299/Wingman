@@ -6,15 +6,17 @@ Focus: build Wingman Stage B (ADR-0009), a `wingman` entry point that runs Claud
 - The entry point is `bin/wingman.ts` (owner's decision), so `tsc` checks it; `bun run build` compiles it to `dist/wingman`. `bin/build.test.ts` runs the real build script and fails if `--compile` or the entry is broken.
 - Wingman's runtime agents in `claude/agents/` (scout and builder on Sonnet, helper on Haiku, reviewer on Opus) and the `/interview` skill in `claude/skills/interview/`, built by the lead at the owner's request. The interview asks in reply text, at most three questions a turn, so it works in headless runs.
 - The sprint 4 plan, build prompts and records (`docs/sprint4/`) and ADR-0009 are committed.
+- P0-2 docs checker: flags, hooks and file formats checked against the official docs for Claude Code 2.1.332, in `docs/sprint4/verified-flags.md`.
 
 ## In progress
-- P0-2 docs checker: verify flags, hooks and file formats against the official docs. Waiting for the owner's go.
+- P0-3: the plan fixed where the docs disagree (Stop hook synchronous, Explore off, cost per turn from the cumulative total, the driver drops `ANTHROPIC_AUTH_TOKEN` too), and `engine/types.ts` written. In review.
+- P0-4 part 1 (eval set, checks, harness; no live runs) with the eval agent.
 
 ## Blocked
 - (none)
 
 ## Known issues
 - No task yet copies `claude/agents/` and `claude/skills/` into the target project: assigned to P1-3 (driver), not built.
-- A codebase question may go to the built-in Explore agent (Opus on a subscription) instead of the scout (Sonnet). P0-2 checks `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS`; P1-2 and P1-3 decide.
+- A codebase question may go to the built-in Explore agent (the main model) instead of the scout (Sonnet). The driver sets `CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1`; whether it works in `-p` is checked in P1-3's smoke test, with an `Explore` agent on Sonnet as the fallback.
 - The runtime reviewer is read-only by instruction only; under `acceptEdits` its Bash could still write files.
 - `docs/architecture.md` does not describe Stage B yet: the owner chose to update it after Phase 1.

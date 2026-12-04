@@ -107,11 +107,11 @@ The review screen shows each job with its model, for example "1. Migrate `utils.
 | Refactor | "refactor", "split", "extract", "tidy" | RISEN, behaviour must not change | Sonnet, Opus if large |
 | Migration or upgrade | "migrate", "upgrade", version numbers | Plan, then RISEN per step | Opus |
 | Tests | "add tests", "cover", "flaky" | RISEN with a test to copy | Sonnet |
-| Codebase question | "how does", "where is", "what calls" | Minimal, answer with file references | Sonnet via scout |
+| Codebase question | "how does", "where is", "what calls" | Minimal, answer with file references | Sonnet via scout (the built-in Explore would use the main model) |
 | Concept question | "explain", "what is", "why do we" | Teach | Sonnet |
 | Design decision | "should we", "best way", "architecture", "vs" | CRISPE | Opus |
 | Planning | "plan", "break down", "roadmap", "steps to" | Plan | Opus |
-| Code review | "review", "check this", a diff or PR link | Review criteria, report only real problems | Opus reviewer |
+| Code review | "review", "check this", a diff or PR link | Minimal, with review criteria: report only real problems | Opus reviewer |
 | Writing | README, PR description, docs, release notes | CO-STAR | Sonnet |
 | Data or scripts | "SQL", "query", "script", "CSV", "parse" | Minimal + sample input and output | Sonnet |
 | DevOps or config | "CI", "Docker", "deploy", "env", YAML files | RISEN + guardrails | Sonnet, Opus if high risk |
