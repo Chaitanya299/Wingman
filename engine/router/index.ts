@@ -138,15 +138,22 @@ function allow(want: Tier, floor: Tier, cfg: RouterConfig, fableOk: boolean): { 
 interface Choice {
   tier: Tier;
   floor: Tier;
+  /** Why the floor is Opus, for the reason line. */
+  floorWhy: string;
   why: string;
   /** The developer's request was used. */
   honoured: boolean;
   ask: boolean;
 }
 
-/** R1 to R6: the tier this task should run on. */
+/** R1 to R6: the tier this task should run on. The floor covers the second job too: when it stays in one brief it runs
+ * on this session, so a risky second job lifts the session (E38). */
 function pickTier(c: C, requested: Tier | null, cfg: RouterConfig): Choice {
-  const floor = floorOf(c, c.task_type, c.output_kind);
+  const second = c.second_type;
+  const mainFloor = floorOf(c, c.task_type, c.output_kind);
+  const floor = higher(mainFloor, second ? floorOf(c, second, RULES.types[second].output) : "haiku");
+  const floorWhy =
+    second && floor !== mainFloor ? `the ${label(second)} part stays on Opus or above` : "risky change stays on Opus or above";
   let tier = c.tier_hint;
   let why = `${label(c.task_type)} task`;
   if (c.decided_by === "needs_model") {
@@ -154,17 +161,17 @@ function pickTier(c: C, requested: Tier | null, cfg: RouterConfig): Choice {
     why = "unsure classification";
   }
   if (tier === "fable") [tier, why] = ["opus", "Fable only on request"];
-  if (rank(tier) < rank(floor)) [tier, why] = [floor, "risky change stays on Opus or above"];
+  if (rank(tier) < rank(floor)) [tier, why] = [floor, floorWhy];
   let honoured = false;
   if (requested && !cfg.allowed_models.includes(requested)) why = `${Name(requested)} was asked for but is not allowed`;
-  else if (requested && rank(requested) < rank(floor)) why = `risky change stays on Opus or above, not ${Name(requested)}`;
+  else if (requested && rank(requested) < rank(floor)) why = `${floorWhy}, not ${Name(requested)}`;
   else if (requested) {
     [tier, honoured] = [requested, true];
     why = requested === "fable" ? "you asked for Fable, which counts against the Team plan" : `you asked for ${Name(requested)}`;
   }
   const a = allow(tier, floor, cfg, honoured && requested === "fable");
   if (a.tier !== tier) why = a.ask ?? `${Name(tier)} is not allowed`;
-  return { tier: a.tier, floor, why, honoured, ask: a.ask !== null };
+  return { tier: a.tier, floor, floorWhy, why, honoured, ask: a.ask !== null };
 }
 
 // ponytail: Phase 1 prices nothing (handoff P1-4). Phase 3 prices the re-read from measured cache data in the log.
@@ -206,7 +213,7 @@ function placeMain(p: Choice, input: RouteInput, cfg: RouterConfig): { route: Ro
     : p.honoured
       ? p.why
       : rank(cur) < rank(p.floor)
-        ? "risky change stays on Opus or above"
+        ? p.floorWhy
         : null;
   if (forced) {
     const t = s.context_tokens;

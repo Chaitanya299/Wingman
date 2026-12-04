@@ -29,7 +29,7 @@ const d = route({ classified, session, requested, side_needs }, cfg);
 | `classified` | Classifier output: `task_type`, `second_type`, `risk`, `domain`, `output_kind`, `tier_hint`, `decided_by` | Classifier |
 | `session.model` | The main session's model now; `null` before the first turn | Pipeline |
 | `session.new_task` | This prompt starts a new task (topic shift, `/clear`, a finished task) | Pipeline / context manager |
-| `session.context_tokens` | Size of the conversation a switch would re-read (last turn's input + cache read + cache write). 0, NaN or missing means unknown | Pipeline, from `model_usage` |
+| `session.context_tokens` | Size of the conversation a switch would re-read. 0, NaN or missing means unknown | Pipeline, from the last main-session assistant event's usage (input + cache read + cache write); `model_usage` only as a fallback, an upper bound |
 | `requested` | A model the developer named for this task. It holds for every turn of the task; the pipeline clears it at the next task, and sets it to `"fable"` after the developer says yes to a Fable `ask` | Pipeline |
 | `side_needs` | What the second job needs from the main one: `context`, `result` or `nothing` | Pipeline, when it knows |
 
@@ -41,7 +41,7 @@ const d = route({ classified, session, requested, side_needs }, cfg);
 | R2 | Unsure (`decided_by: "needs_model"`): the higher of `tier_hint` and `default_tier` (Opus unless the policy says Sonnet) | plan/08 tiers |
 | R3 | Fable only when the developer asks. An unrequested Fable becomes Opus | plan/08, checklist 8.1 |
 | R4 | A model the developer requests is used if it is allowed, unless it is below the risk floor | plan/08 |
-| R5 | Risk floor: a change (`code_change` or `command`) with risk `high` (auth, payments, data deletion, migrations, production config), or of type migration or security, or in the security domain, never goes below Opus. DevOps and infra work below high risk follows its tier hint (Sonnet), as plan/06 says | plan/08 guardrails, checklist 8.8, plan/06 DevOps row |
+| R5 | Risk floor: a change (`code_change` or `command`) with risk `high` (auth, payments, data deletion, migrations, production config), or of type migration or security, or in the security domain, never goes below Opus. The floor is the higher of the main job's and the second job's (the second from its own type and output kind in `rules.json`), since a second job that stays in one brief runs on the main session. DevOps and infra work below high risk follows its tier hint (Sonnet), as plan/06 says | plan/08 guardrails, checklist 8.8, plan/06 DevOps row |
 | R6 | Never a model outside `allowed_models`. A tier that is not allowed moves up to the nearest allowed one (not Fable unless requested), then down, never below the risk floor. Fable or a model below the floor is only proposed with `ask` | checklist 8.7 |
 | R7 | Boundaries: the first turn and a new task pick the tier freely. A different tier starts a new session (nothing to re-read); the same tier stays (cache warm) | plan/08 "choose freely at boundaries" |
 | R8 | Within a task the main session stays on its model. A turn that wants a higher tier gets one effort step up instead; one that wants a lower tier gets one step down (not risky work). plan/08's diagram says "Stay, adjust effort if needed", and its rules say "Reach for effort first. On current models with an API key or a Claude plan, changing effort keeps the cache." | plan/08 routing decision |
@@ -104,6 +104,7 @@ passing a level, so an unsupported one is never sent.
 | E35 | High-risk housekeeping command mid-task on a Fable session | The floor makes it Opus; the helper is pinned to Haiku, so no delegate: `stay` on Fable at `medium` | R5, R8, R10 |
 | E36 | A delegated main job (codebase question to scout) with a writing side job, on an Opus session | Side compared with the session's Opus: builder on Sonnet after the main job; `session_model` stays Opus | R10, R11 |
 | E37 | DevOps or infra change below high risk | Its tier hint (Sonnet); at high risk (production config), Opus | R5 |
+| E38 | A low-tier main job (housekeeping, codebase question) with a security or migration second job, on no session, a Haiku session or a Sonnet session | The second job's floor lifts the session to Opus: `new_session` or `switch` (`ask` when the re-read passes `ask_above_tokens`, as E8), no side route, one brief. The main job is never delegated below the floor (on an Opus session it stays). With no allowed model at Opus, the highest allowed with `ask` (R6) | R5, R6, R9, R11 |
 
 ## What Phase 3 adds, and where
 

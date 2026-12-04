@@ -1,6 +1,7 @@
 // engine/router/router.test.ts: one row per rule (R) and per edge case (E) in README.md.
 import { expect, test } from "bun:test";
-import type { Tier } from "../types.ts";
+import type { TaskType, Tier } from "../types.ts";
+import { RULES } from "../classifier/index.ts";
 import { EFFORT_LEVELS, fitEffort, parseConfig, PINS, route, type RouteInput, type RouterConfig } from "./index.ts";
 
 const ALL: Tier[] = ["haiku", "sonnet", "opus", "fable"];
@@ -151,6 +152,16 @@ const ROWS: Row[] = [
     { route: { model: "sonnet" } }],
   ["E37 a DevOps change at high risk floors at Opus", { classified: cls({ ...DEVOPS, risk: "high" }), session: fresh },
     { route: { model: "opus" } }],
+  ["E38 housekeeping + a security part, first turn: Opus, one brief", { classified: cls({ ...HOUSEKEEPING, second_type: "security" }), session: fresh },
+    { route: { model: "opus", mode: "new_session", reason: expect.stringContaining("security part") }, session_model: "opus", side: null }],
+  ["E38 housekeeping + a security part on a Haiku session switches up", { classified: cls({ ...HOUSEKEEPING, second_type: "security" }), session: mid("haiku", 30_000) },
+    { route: { model: "opus", mode: "switch" }, session_model: "opus", ask: false, side: null }],
+  ["E38 codebase question + a migration part on a long Sonnet session asks", { classified: cls({ ...QUESTION, second_type: "migration" }), session: mid("sonnet", 150_000) },
+    { route: { model: "opus", mode: "switch", reason: expect.stringContaining("migration part") }, session_model: "opus", ask: true, side: null }],
+  ["E38 on an Opus session the main job is not handed to the helper", { classified: cls({ ...HOUSEKEEPING, second_type: "security" }), session: mid("opus", 30_000) },
+    { route: { model: "opus", mode: "stay", delegate_to: null }, session_model: "opus", side: null }],
+  ["E38 with no allowed model at Opus: the highest allowed, with ask", { classified: cls({ ...QUESTION, second_type: "security" }), session: fresh },
+    { route: { model: "sonnet" }, ask: true, side: null }, { allowed_models: ["haiku", "sonnet"] }],
 ];
 
 for (const [id, input, want, cfg] of ROWS) {
@@ -226,6 +237,27 @@ test("E33 no flip-flopping within a task", () => {
     model = d.session_model;
   }
   expect(moves).toEqual(["sonnet->opus"]);
+});
+
+// E38: a security or migration second job lifts the session to Opus whatever the main type, and the main job is not
+// delegated below it.
+test("E38 every main type with a security or migration second job runs on Opus", () => {
+  const types = Object.keys(RULES.types).filter((t) => !t.startsWith("_")) as TaskType[];
+  let n = 0;
+  for (const task_type of types)
+    for (const second_type of ["security", "migration"] as const) {
+      if (task_type === second_type) continue;
+      const { tier, output } = RULES.types[task_type];
+      for (const risk of ["low", "high"] as const)
+        for (const session of [fresh, mid("haiku", 30_000), mid("sonnet", 30_000)]) {
+          const d = route({ classified: cls({ task_type, second_type, risk, tier_hint: tier, output_kind: output }), session }, CFG);
+          expect([task_type, second_type, session.model, d.session_model, d.route.mode, d.side]).toEqual([
+            task_type, second_type, session.model, "opus", session.model ? "switch" : "new_session", null,
+          ]);
+          n++;
+        }
+    }
+  expect(n).toBe(228); // 19 + 19 pairs x 2 risks x 3 sessions
 });
 
 // Finding 12: PINS must match the model each agent file pins.
