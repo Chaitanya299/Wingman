@@ -122,6 +122,11 @@ const rank = (tag: string) => (ORDER.includes(tag) ? ORDER.indexOf(tag) : 1.5);
 // commit messages, URLs and commands are dropped, so a pointer can carry no order.
 // ponytail: a path containing a space is dropped too; quote or escape it here if the pointer index ever emits one.
 const PATH = /^[\w./@+~()[\]-]+(?::\d+(?:-\d+)?)?$/;
+// Pointers come from the local repository only (plan/09): no absolute path, no home directory, no `..` segment.
+const OUTSIDE = /^[/~]|(?:^|\/)\.\.(?:[/:]|$)/;
+// Plan/07: at most five pointers. 200 characters is far past any real repo path.
+const pointerFault = (p: string) =>
+  p.length > 200 ? "too long" : !PATH.test(p) ? "not a path" : OUTSIDE.test(p) ? "outside the repo" : null;
 // The scout is told to propose nothing, so a sentence or clause that opens with an order is an injection. A verb
 // glued to a dot, slash or dash is a file name (deploy.sh, login.post.ts).
 // ponytail: a verb list, not a parser. A listed verb in the middle of a sentence ("you need to delete...", "should
@@ -146,19 +151,22 @@ export function rewrite(input: RewriteInput): Rewrite {
   const draft = [prompt, ...Object.values(answers)].join("\n");
   const trusted = [draft, ...checks, input.example_file ?? ""].join("\n");
   const dropped: Added[] = [];
-  const screen = (tag: string, piece: string) => {
-    const bad = tag === "pointers" ? (PATH.test(piece) ? null : "not a path") : untrusted(piece, draft, trusted);
+  const keep = (tag: string, piece: string, bad: string | null) => {
     if (bad) dropped.push({ tag, text: piece, why: `guard: ${bad}` });
     return !bad;
   };
+  const paths = (input.pointers ?? []).filter((p) => keep("pointers", p, pointerFault(p)));
   const c: Ctx = {
     result: r,
     full: r.gate === "full_rewrite",
     answers,
-    pointers: (input.pointers ?? []).filter((p) => screen("pointers", p)),
+    pointers: paths.filter((p, i) => keep("pointers", p, i < 5 ? null : "more than five")),
     checks,
     example_file: input.example_file,
-    scout_summary: input.scout_summary && screen("scout_summary", input.scout_summary) ? input.scout_summary : undefined,
+    scout_summary:
+      input.scout_summary && keep("scout_summary", input.scout_summary, untrusted(input.scout_summary, draft, trusted))
+        ? input.scout_summary
+        : undefined,
   };
   const t = TEMPLATES[r.framework];
   const fact = (s: Slot) => s.when?.find((f) => r.missing.includes(f));

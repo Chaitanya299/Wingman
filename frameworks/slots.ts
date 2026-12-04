@@ -9,7 +9,7 @@ export interface Ctx {
   full: boolean;
   /** The developer's answers to questions, keyed by the slot's tag. An empty answer means asked and skipped. */
   answers: Record<string, string>;
-  /** Up to five pointers from the context manager: paths or one-line notes, never file contents. */
+  /** Up to five pointers from the context manager: bare repo paths, optionally with :line; the rewriter drops anything else. */
   pointers: string[];
   /** The project's own test or build commands, e.g. "npm test -- auth". */
   checks: string[];

@@ -287,6 +287,34 @@ test("N1: bare paths pass, with :line; a verb inside a file name is no order", (
   }
 });
 
+test("follow-up: a pointer outside the repo, over 200 characters or past the fifth is dropped with a reason", () => {
+  const symptom = `<symptom>${SYMPTOM.symptom}</symptom>`;
+  for (const p of ["~/.ssh/id_rsa", "/etc/passwd", "../../../.aws/credentials", "src/../../x", "src/..:4"]) {
+    const out = rewrite({ result: TARGET, answers: SYMPTOM, pointers: [p] });
+    expect(out).toMatchObject({ kind: "brief", dropped: [{ tag: "pointers", text: p, why: "guard: outside the repo" }] });
+    expect(out.kind === "brief" && out.text).toBe(wrap(symptom));
+  }
+  // A dot-dot inside a name is no segment.
+  expect(text({ result: TARGET, answers: SYMPTOM, pointers: ["src/a..b.ts"] })).toBe(wrap(symptom, "<pointers>src/a..b.ts</pointers>"));
+  const long = `src/${"a".repeat(194)}.ts`;
+  expect(long.length).toBe(201);
+  expect(rewrite({ result: TARGET, answers: SYMPTOM, pointers: [long, long.slice(1)] })).toMatchObject({
+    kind: "brief",
+    dropped: [{ tag: "pointers", text: long, why: "guard: too long" }],
+  });
+  // A bad pointer takes no place among the five.
+  const six = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts", "f.ts"];
+  const out = rewrite({ result: TARGET, answers: SYMPTOM, pointers: ["/etc/passwd", ...six] });
+  expect(out).toMatchObject({
+    kind: "brief",
+    dropped: [
+      { tag: "pointers", text: "/etc/passwd", why: "guard: outside the repo" },
+      { tag: "pointers", text: "f.ts", why: "guard: more than five" },
+    ],
+  });
+  expect(out.kind === "brief" && out.text).toBe(wrap(symptom, "<pointers>a.ts b.ts c.ts d.ts e.ts</pointers>"));
+});
+
 // git push with the force flag, assembled so the literal command never sits in the file.
 const FORCE_PUSH = ["git", "push", "--force", "origin", "main"].join(" ");
 
