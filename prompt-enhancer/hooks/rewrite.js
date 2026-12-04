@@ -1,29 +1,18 @@
-// Rewrite mode's pure parts (ADR-0007): no `$`, so tests and tools/judge import them directly.
+// Rewrite mode's pure parts (ADR-0007, ask-only since ADR-0008): no `$`, so tests and tools/judge import them directly.
 // What goes to the model (buildRewriteInput), what is never sent to it (rewriteSkip), and what is
-// accepted back (parseRewrite). The checks on an accepted rewrite live in checks.js.
-import { ANSWERED_RE, TAG_RE, clip, stripInjected, typedText } from './lib.js'
+// accepted back (parseRewrite). The checks on a question's options live in checks.js (checkOptions).
+import { TAG_RE, clip, stripInjected, typedText } from './lib.js'
 
 export const MAX_DRAFT_CHARS = 1800 // longer drafts are sent as typed (sharpprompt gate.ts clips; ours never clips a draft)
 export const MAX_DRAFT_LINES = 40
 export const TAIL_TURN_CHARS = 600 // each conversation turn, head and tail kept (sharpprompt rewrite.ts completePrompt)
 export const TAIL_BUDGET_CHARS = 8000 // the whole conversation block
-const MAX_WORDS = 180
-const MIN_ROOM = 60
-const LONG_WORDS = 60
 const REPLY_WORDS = 12
 
 export const wordCount = (s) => String(s ?? '').trim().split(/\s+/).filter(Boolean).length
 
-/** How long a rewrite of this draft may be: twice the draft or 60 words, whichever is more, never past 180;
- *  a draft of 60+ words keeps its own length. Adapted from sharpprompt hooks/rewrite.ts wordLimit (MIT). */
-export function wordLimit(draft) {
-  const n = wordCount(draft)
-  if (n >= LONG_WORDS) return n
-  return Math.min(Math.max(2 * n, MIN_ROOM), MAX_WORDS)
-}
-
 /** The model input: the conversation (text turns, newest kept first, each clipped, within a budget, sent oldest
- *  first), the draft, and the per-draft limit line with a language anchor (Abdoul-sudo prompt-enhancer, MIT). */
+ *  first), the draft, and the reply line with a language anchor (Abdoul-sudo prompt-enhancer, MIT). */
 export function buildRewriteInput(messages, draft) {
   const typed = typedText(draft).trim()
   const texts = (Array.isArray(messages) ? messages : [])
@@ -45,7 +34,7 @@ export function buildRewriteInput(messages, draft) {
   return [
     `<conversation>\n${kept.length ? kept.join('\n') : 'none'}\n</conversation>`,
     `<draft>\n${body}\n</draft>`,
-    `Rewrite the draft in at most ${wordLimit(typed)} words, in the draft's language (it begins: "${anchor}"), or reply ACTION: keep.`,
+    `Reply ACTION: keep, or ACTION: ask and one Q line in the draft's language (it begins: "${anchor}").`,
   ].join('\n')
 }
 
@@ -120,20 +109,17 @@ export function rewriteSkip(e, messages, { forced = false } = {}) {
   return null
 }
 
-const ACTION_RE = /^\**\s*ACTION:\s*(keep|rewrite)\s*\**\s*\.?$/i
+const ACTION_RE = /^\**\s*ACTION:\s*(keep|ask)\s*\**\s*\.?$/i
 const BARE_KEEP_RE = /^[*`"']*keep[*`"'.]*$/i
-const LABEL_RE = /^(?:rewritten prompt|rewrite|prompt|enhanced prompt)\s*:\s*/i
-
-const norm = (s) => s.toLowerCase().replace(/\bplease\b/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
 
 export const MAX_OPTIONS = 3
 export const MAX_ADDS_CHARS = 160
 export const MAX_LABEL_CHARS = 60
 const RECOMMENDED = /\s*\((?:recommended|default)\)\s*$/i
 
-/** The Q line between the ACTION line and the prompt block: "Q: question? || label => sentence || label => sentence".
+/** The Q line after "ACTION: ask": "Q: question? || label => sentence || label => sentence".
  *  One question, 2-3 options, each with the sentence it adds to the prompt if picked (sharpprompt hooks/questions.ts, MIT).
- *  Returns [] for no Q line, or null for a malformed one (the whole rewrite is then dropped: its gap was left out). */
+ *  Returns [] for no Q line, or null for a malformed one. */
 export function parseQuestions(head) {
   const lines = head.split('\n').map((l) => l.trim()).filter((l) => /^\**\s*Q\s*\**\s*:/i.test(l))
   if (!lines.length) return []
@@ -160,9 +146,9 @@ export function answerSentence(question, answer) {
   return pick ? pick.adds : `${question.q.replace(/\?\s*$/, '')}: ${a.replace(/[.!?]+$/, '')}.`
 }
 
-/** The model's reply as { action: 'keep' } | { action: 'rewrite', text } | { skip: reason }.
- *  `limit` = wordLimit(draft); `outputTokens`/`maxTokens` detect a reply cut off at the cap. */
-export function parseRewrite(reply, draft, { limit = wordLimit(draft), outputTokens = 0, maxTokens = Infinity } = {}) {
+/** The model's reply as { action: 'keep' } | { action: 'ask', questions: [one] } | { skip: reason }.
+ *  `outputTokens`/`maxTokens` detect a reply cut off at the cap. */
+export function parseRewrite(reply, { outputTokens = 0, maxTokens = Infinity } = {}) {
   let raw = String(reply ?? '').trim()
   // A whole reply wrapped in one fence.
   const fenced = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(raw)
@@ -173,18 +159,7 @@ export function parseRewrite(reply, draft, { limit = wordLimit(draft), outputTok
   if (!head) return { skip: 'malformed' }
   if (head[1].toLowerCase() === 'keep') return { action: 'keep' }
   if (outputTokens && outputTokens >= maxTokens - 8) return { skip: 'truncated' }
-  const m = /<prompt>([\s\S]*?)<\/prompt>/i.exec(raw)
-  if (!m) return { skip: /<prompt>/i.test(raw) ? 'truncated' : 'malformed' }
-  const questions = parseQuestions(raw.slice(0, m.index))
-  if (!questions) return { skip: 'bad-question' }
-  let text = m[1].trim().replace(LABEL_RE, '')
-  const inner = /^```[\w-]*\n([\s\S]*?)\n```$/.exec(text)
-  if (inner) text = inner[1].trim()
-  const q = text[0]
-  if ((q === '"' || q === '“') && text.length > 1 && text.split(q === '"' ? '"' : /[“”]/).length === 3 && /["”]$/.test(text)) text = text.slice(1, -1).trim()
-  if (!text) return { skip: 'empty' }
-  if (ANSWERED_RE.test(text)) return { skip: 'answered-draft' }
-  if (wordCount(text) > limit + 15) return { skip: 'too-long' }
-  if (!questions.length && norm(text) === norm(typedText(draft))) return { action: 'keep' }
-  return questions.length ? { action: 'rewrite', text, questions } : { action: 'rewrite', text }
+  const questions = parseQuestions(raw.slice(first.length))
+  if (!questions?.length) return { skip: 'bad-question' }
+  return { action: 'ask', questions }
 }

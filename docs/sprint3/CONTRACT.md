@@ -87,3 +87,14 @@ The owner chose ask-only after the r006 re-test.
   - the Δ for r005, r006 and ask-only side by side;
   - the per-run split by what the mod did.
 - **Known weakness.** As with r006, the design was chosen from data on these same cases.
+
+## Re-test: r007, ask or keep (added 2026-12-04, before the run)
+The owner asked for this re-test before installing 0.5.0.
+- **What changed.** Plugin 0.5.0 on branch `r007-ask-or-keep`, not installed. Haiku's reply is only `ACTION: keep` or `ACTION: ask` plus one Q line; it writes no rewording. Everything the hook sends is as in ask-only (0.4.0): the typed words, plus the picked sentence after a question.
+- **Why.** Speed: the discarded rewording was most of the delay (suite p50 1.22 s → 0.70 s).
+- **Run.** The same 30 cases × off/rewrite × 3 runs, with a cap of $25.
+- **Decision.** `decide_rewrite()` applies unchanged. On top of it, for installing 0.5.0 over 0.4.0:
+  - **Install** unless r007 is CLEARLY WORSE by the rule, or its originals Δ is more than 0.10 below ask-only's +0.003 (that is, ≤ −0.10).
+  - The 0.10 margin is the noise seen between days on the same version (the off arm moved 0.712 → 0.789).
+- **Also reported:** Δ for r005, r006, ask-only and r007 side by side; the per-run split by what the mod did (kept, asked); asks per run.
+- **Known weakness.** r007's wording was tuned in three passes on the judge suite, not on these cases; the cases were used to choose ask-only.

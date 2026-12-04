@@ -25,9 +25,10 @@ const ASK_TIMEOUT_MS = 120000 // one budget for all of a prompt's questions
 const TIMED_OUT = Symbol('timed-out')
 const DEFAULT_MODE = 'nudge' // owner's choice 2026-11-29, per the sprint-1 eval rule; PROMPT_ENHANCER_MODE overrides it
 const MODES = ['enhance', 'nudge', 'hybrid', 'rewrite', 'off']
-// Rewrite mode's call (ADR-0007): Haiku thinks even at low effort and the thinking counts toward maxTokens
-// (sharpprompt saw 370-889 output tokens for a 32-47 word rewrite); a timeout sends the prompt as typed.
-const REWRITE_MAX_TOKENS = 1200
+// Rewrite mode's call (ADR-0007, ask-only): Haiku thinks even at low effort and the thinking counts toward maxTokens.
+// r007 replies are "ACTION: keep" or one Q line (r006's discarded rewrites ran up to ~600); a cut-off reply or a
+// timeout sends the prompt as typed.
+const REWRITE_MAX_TOKENS = 600
 const REWRITE_TIMEOUT_MS = 6000
 const REWRITE_HISTORY = 300 // rows: tool calls are rows too, and a reference can sit 9-14 text turns back
 const REWRITE_STATUS = 'Wingman: checking your prompt… (start a prompt with * to send it as typed)'
@@ -77,7 +78,7 @@ export function register(on) {
       }
     }
     const u = r.usage
-    const q = r.action === 'rewrite' ? r.questions[0] : undefined
+    const q = r.action === 'ask' ? r.questions[0] : undefined
     const lines = [
       q ? 'Wingman would ask first, then add the picked sentence after your prompt:' : `Wingman would send your prompt as typed (${r.skip ?? 'keep'}).`,
       ...(q ? ['', `Q: ${q.q}`, ...q.options.map((o, i) => `  ${i === 0 ? '(recommended) ' : ''}${o.label} → adds "${o.adds}"`), ''] : []),
@@ -162,7 +163,7 @@ export function register(on) {
       // with no second call. Nobody answering (Esc, timeout, a session nobody watches) sends the prompt as typed.
       let add = ''
       let asked = 0
-      if (r.action === 'rewrite') {
+      if (r.action === 'ask') {
         const q = r.questions[0]
         const labels = q.options.map((o, i) => (i === 0 ? `${o.label} (recommended)` : o.label))
         const res = await askAll($, e, [{ q: q.q, options: labels }], forced)
@@ -170,7 +171,7 @@ export function register(on) {
         if (res.answers.length) add = answerSentence(q, res.answers[0].a)
         else r = { skip: 'unanswered', usage: r.usage }
       }
-      if (r.action !== 'rewrite') {
+      if (r.action !== 'ask') {
         const why = r.skip ?? 'keep'
         $.ui.log(`enhancer: ${why}`, { to: 'debug' })
         if (verbose) $.ui.log(`kept your prompt as typed (${why})`)
@@ -217,7 +218,7 @@ async function draftReply($, e, system) {
   return r.isAnswered ? parseReply(r.text) : { skip: `model:${r.reason}` }
 }
 
-// Rewrite mode's one Haiku call and its checks: { action: 'rewrite', questions, usage } or { action: 'keep' | skip, usage? }.
+// Rewrite mode's one Haiku call and its checks: { action: 'ask', questions, usage } or { action: 'keep' | skip, usage? }.
 // The caller clears the status line. Secrets, pastes, replies and the like never reach the model (rewriteSkip).
 async function rewriteDraft($, e, forced) {
   const history = await $.session.messages({ last: REWRITE_HISTORY })
@@ -237,10 +238,8 @@ async function rewriteDraft($, e, forced) {
     prompt: input,
   })
   if (!r.isAnswered) return { skip: `model:${r.reason}`, usage: r.usage }
-  const p = parseRewrite(r.text, typed, { outputTokens: r.usage?.output_tokens ?? 0, maxTokens: REWRITE_MAX_TOKENS })
-  if (p.action !== 'rewrite') return { ...p, usage: r.usage }
-  // Ask-only (ADR-0008): a reworded prompt without a question is never sent.
-  if (!p.questions) return { skip: 'no-question', usage: r.usage }
+  const p = parseRewrite(r.text, { outputTokens: r.usage?.output_tokens ?? 0, maxTokens: REWRITE_MAX_TOKENS })
+  if (p.action !== 'ask') return { ...p, usage: r.usage }
   const guard = checkOptions(typed, p.questions, input)
   if (guard) return { skip: `guard:${guard}`, usage: r.usage }
   return { ...p, usage: r.usage }

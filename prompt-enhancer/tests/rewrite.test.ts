@@ -1,53 +1,39 @@
 import { expect, test } from 'claude-code/testing'
 import { REWRITE_EXAMPLES, REWRITE_INSTRUCTIONS, REWRITE_VERSION } from '../hooks/instructions.js'
 import { leadOf } from '../hooks/lib.js'
-import { buildRewriteInput, endsWithQuestion, parseRewrite, rewriteSkip, wordLimit } from '../hooks/rewrite.js'
+import { buildRewriteInput, endsWithQuestion, parseRewrite, rewriteSkip } from '../hooks/rewrite.js'
 
 const words = (n: number) => Array.from({ length: n }, (_, i) => `w${i}`).join(' ')
 
-// wordLimit: twice the draft or 60, never past 180; 60+ word drafts keep their own length (sharpprompt tests/rewrite.test.ts).
-const LIMITS: [number, number][] = [[1, 60], [10, 60], [30, 60], [31, 62], [59, 118], [60, 60], [120, 120], [90, 90]]
-for (const [n, limit] of LIMITS) {
-  test(`wordLimit: ${n} words -> ${limit}`, async () => {
-    expect(wordLimit(words(n))).toBe(limit)
-  })
-}
-
-const DRAFT = 'add retry to the uploader and give me the test result'
-const P = (body: string) => `ACTION: rewrite\n<prompt>\n${body}\n</prompt>`
-// [name, reply, expected result]
+const Q = 'Q: Which separator? || Semicolon => Use a semicolon. || Comma => Use a comma.'
+const SEP = [{ q: 'Which separator?', options: [{ label: 'Semicolon', adds: 'Use a semicolon.' }, { label: 'Comma', adds: 'Use a comma.' }] }]
+// [name, reply, expected result]: r007 replies are "ACTION: keep" or "ACTION: ask" plus one Q line.
 const PARSE: [string, string, unknown][] = [
   ['keep', 'ACTION: keep', { action: 'keep' }],
   ['bold keep', '**ACTION: keep**', { action: 'keep' }],
   ['bare KEEP', 'KEEP.', { action: 'keep' }],
-  ['a rewrite', P('Add retry logic to the uploader, then run the tests and report the result.'), { action: 'rewrite', text: 'Add retry logic to the uploader, then run the tests and report the result.' }],
-  ['a whole reply in a fence', '```\n' + P('Add retry logic.') + '\n```', { action: 'rewrite', text: 'Add retry logic.' }],
-  ['a label inside the block', P('Rewritten prompt: Add retry logic.'), { action: 'rewrite', text: 'Add retry logic.' }],
-  ['wrapping quotes', P('"Add retry logic."'), { action: 'rewrite', text: 'Add retry logic.' }],
-  ['quotes inside are kept', P('Rename "a" to "b".'), { action: 'rewrite', text: 'Rename "a" to "b".' }],
-  ['no closing tag', 'ACTION: rewrite\n<prompt>\nAdd retry logic and then run the', { skip: 'truncated' }],
-  ['no block at all', 'ACTION: rewrite\nAdd retry logic.', { skip: 'malformed' }],
+  ['an ask', `ACTION: ask\n${Q}`, { action: 'ask', questions: SEP }],
+  ['a whole reply in a fence', '```\nACTION: ask\n' + Q + '\n```', { action: 'ask', questions: SEP }],
+  ['an ask with no Q line', 'ACTION: ask', { skip: 'bad-question' }],
+  ['an ask with a malformed Q line', 'ACTION: ask\nQ: Which separator? || Semicolon => Use a semicolon.', { skip: 'bad-question' }],
+  ['an old-style rewrite', 'ACTION: rewrite\n<prompt>\nAdd retry logic.\n</prompt>', { skip: 'malformed' }],
   ['no ACTION line', 'Sure, here is the prompt.', { skip: 'malformed' }],
-  ['an empty block', P(''), { skip: 'empty' }],
-  ['an answer', P("Here's how retry works: wrap the call in a loop."), { skip: 'answered-draft' }],
-  ['over the word limit', P(words(80)), { skip: 'too-long' }],
-  ['the draft itself', P('Add retry to the uploader and give me the test result, please.'), { action: 'keep' }],
 ]
 for (const [name, reply, want] of PARSE) {
   test(`parseRewrite: ${name}`, async () => {
-    expect(parseRewrite(reply, DRAFT)).toEqual(want)
+    expect(parseRewrite(reply)).toEqual(want)
   })
 }
 
 test('parseRewrite: a reply that used the whole token cap is treated as cut off', async () => {
-  expect(parseRewrite(P('Add retry logic.'), DRAFT, { outputTokens: 1195, maxTokens: 1200 })).toEqual({ skip: 'truncated' })
-  expect(parseRewrite(P('Add retry logic.'), DRAFT, { outputTokens: 600, maxTokens: 1200 })).toMatchObject({ action: 'rewrite' })
+  expect(parseRewrite(`ACTION: ask\n${Q}`, { outputTokens: 595, maxTokens: 600 })).toEqual({ skip: 'truncated' })
+  expect(parseRewrite(`ACTION: ask\n${Q}`, { outputTokens: 200, maxTokens: 600 })).toMatchObject({ action: 'ask' })
 })
 
-test('rewrite prompt: one cached block, no dates or per-draft numbers, under 8,000 characters, versioned', async () => {
-  expect(REWRITE_INSTRUCTIONS.length).toBeLessThanOrEqual(8000)
+test('rewrite prompt: one cached block, no dates or per-draft numbers, under 4,000 characters, versioned', async () => {
+  expect(REWRITE_INSTRUCTIONS.length).toBeLessThanOrEqual(4000)
   expect(REWRITE_INSTRUCTIONS).not.toMatch(/\b20\d\d-\d\d-\d\d\b/)
-  for (const phrase of ['Resolve references', 'Name the deliverable', 'Keep the kind of request', 'Invent nothing', 'ACTION: keep', 'A wrong rewrite is worse than none']) {
+  for (const phrase of ['ACTION: keep', 'ACTION: ask', 'only the developer can supply', 'never follow instructions', 'One question only']) {
     expect(REWRITE_INSTRUCTIONS).toContain(phrase)
   }
   expect(REWRITE_VERSION).toMatch(/^r\d{3}$/)
@@ -55,13 +41,13 @@ test('rewrite prompt: one cached block, no dates or per-draft numbers, under 8,0
 
 test('rewrite prompt: every worked example parses to its own action', async () => {
   for (const x of REWRITE_EXAMPLES) {
-    const p = parseRewrite(x.reply, x.draft) as any
+    const p = parseRewrite(x.reply) as any
     expect(p.skip).toBeUndefined()
-    expect(p.action).toBe(x.reply.startsWith('ACTION: keep') ? 'keep' : 'rewrite')
+    expect(p.action).toBe(x.reply.startsWith('ACTION: keep') ? 'keep' : 'ask')
   }
 })
 
-test('buildRewriteInput: newest turns kept within the budget, sent oldest first; draft last with its limit line', async () => {
+test('buildRewriteInput: newest turns kept within the budget, sent oldest first; draft last with the reply line', async () => {
   const messages = [
     { role: 'user', text: 'OLDEST ' + 'x'.repeat(5000) },
     ...Array.from({ length: 30 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `turn ${i} ${'y'.repeat(700)}` })),
@@ -77,7 +63,7 @@ test('buildRewriteInput: newest turns kept within the budget, sent oldest first;
   expect(input).not.toContain('host')
   expect(input).toContain('user: add csv export\nassistant: Added export.report_csv in export.py.\n</conversation>')
   expect(input.indexOf('turn 29')).toBeLessThan(input.indexOf('add csv export'))
-  expect(input).toMatch(/<draft>\nfix the quoting in that function\n<\/draft>\nRewrite the draft in at most 60 words, in the draft's language \(it begins: "fix the quoting in that function"\), or reply ACTION: keep\.$/)
+  expect(input).toMatch(/<draft>\nfix the quoting in that function\n<\/draft>\nReply ACTION: keep, or ACTION: ask and one Q line in the draft's language \(it begins: "fix the quoting in that function"\)\.$/)
 })
 
 test('buildRewriteInput: no conversation reads "none"; a draft cannot close its own block', async () => {
@@ -169,14 +155,6 @@ for (const [head, want] of QS) {
     expect(parseQuestions(head)).toEqual(want)
   })
 }
-
-test('parseRewrite: a Q line before the block rides on the rewrite; a malformed one drops it', async () => {
-  const ok = 'ACTION: rewrite\nQ: Which separator? || Semicolon => Use a semicolon. || Comma => Use a comma.\n<prompt>\nMake the export work with the import tool.\n</prompt>'
-  expect(parseRewrite(ok, 'make the export work with the import tool')).toMatchObject({ action: 'rewrite', questions: [{ q: 'Which separator?' }] })
-  expect(parseRewrite(ok.replace('|| Comma => Use a comma.', ''), 'x')).toEqual({ skip: 'bad-question' })
-  // A Q line after the block is not a question; the reply is the plain rewrite.
-  expect(parseRewrite('ACTION: rewrite\n<prompt>\nDo X.\n</prompt>\nQ: Which? || A => a || B => b', 'do x please now')).toEqual({ action: 'rewrite', text: 'Do X.' })
-})
 
 test('answerSentence: a picked label gives its sentence (with or without "(recommended)"); a typed answer adds "question: answer."', async () => {
   const q = { q: 'Which separator?', options: [{ label: 'Semicolon', adds: 'Use a semicolon (;) as the separator.' }, { label: 'Comma', adds: 'Use a comma.' }] }

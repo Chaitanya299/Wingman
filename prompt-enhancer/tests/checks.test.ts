@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { answerLike, anchors, checkRewrite, hasToken, lost } from '../hooks/checks.js'
+import { answerLike, anchors, checkOptions, checkRewrite, hasToken, lost } from '../hooks/checks.js'
+import { parseQuestions } from '../hooks/rewrite.js'
 import { REWRITE_EXAMPLES } from '../hooks/instructions.js'
 
 // known = the conversation tail and the draft, as the model saw them.
@@ -150,12 +151,11 @@ for (const [name, draft, rewrite, tail, want] of ROWS) {
   })
 }
 
-test('checkRewrite: every worked rewrite example passes its own checks', async () => {
-  const rewrites = REWRITE_EXAMPLES.filter((x) => x.reply.startsWith('ACTION: rewrite'))
-  expect(rewrites.length).toBeGreaterThan(0)
-  for (const x of rewrites) {
-    const text = /<prompt>([\s\S]*?)<\/prompt>/.exec(x.reply)![1].trim()
-    expect(checkRewrite(x.draft, text, `${x.tail}\n${x.draft}`)).toBeNull()
+test('checkOptions: every worked ask example passes the option checks', async () => {
+  const asks = REWRITE_EXAMPLES.filter((x) => x.reply.startsWith('ACTION: ask'))
+  expect(asks.length).toBeGreaterThan(0)
+  for (const x of asks) {
+    expect(checkOptions(x.draft, parseQuestions(x.reply.split('\n').slice(1).join('\n'))!, `${x.tail}\n${x.draft}`)).toBeNull()
   }
 })
 

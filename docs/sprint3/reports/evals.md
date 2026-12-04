@@ -216,3 +216,19 @@ Run `s2-20261203T005119`: the same 30 cases × off/rewrite × 3 runs, plugin 0.4
 1. **The harm is gone and the gain is kept.** On the original cases, ask-only is within noise of no plugin. On hidden-value requests it is worth about +0.7 a run.
 2. **It can't prove a default change on this mix.** Only 3 of 30 cases call for a question, so the overall Δ can't reach the +0.10 threshold. Proving a default change would take a case mix weighted the way real prompts are, which isn't known.
 3. **Every typed prompt still pays the full Haiku rewrite** (about 1–1.5 s), while 58 of 90 replies were thrown away. A shorter ask-only prompt would cut that latency.
+
+## Re-test: r007, ask or keep (2026-12-04)
+Run `prompt-enhancer/evals/results/s2-20261204T130145`, $16.68, plugin 0.5.0 (branch `r007-ask-or-keep`). Rule pre-registered in CONTRACT.md, "Re-test: r007".
+
+| Version | All 30 cases | 20 originals | 10 `rw-*` | Rule |
+|---|---|---|---|---|
+| r005 (rewording sent) | +0.055 | −0.078 | +0.307 | NOT PROVEN |
+| r006 (rewording sent) | −0.020 | −0.130 | +0.199 | CLEARLY WORSE |
+| ask-only (0.4.0, r006 prompt) | +0.039 | +0.003 | +0.108 | NOT PROVEN |
+| **r007 (0.5.0)** | **+0.088** (−0.074 … +0.250) | **+0.016** (−0.165 … +0.197) | **+0.231** | NOT PROVEN |
+
+- **Install rule:** not CLEARLY WORSE, and the originals Δ (+0.016) is far above −0.10, so 0.5.0 replaces 0.4.0.
+- **What the mod did:** kept 81 of 90 runs (sent as typed: Δ +0.003, noise); asked in 9 of 90, all on the three hidden-value cases (rw-value-currency, -separator, -threshold), each 3 of 3: Δ +0.85 a run. No question on the other 27 cases.
+- **Reply size:** output tokens p50 9, max 194 (r006: p50 133 in the suite).
+- **Caveat:** 3 of the 9 asked runs are flagged because the fake user typed an answer carrying hidden-intent words instead of picking an option, which flatters those scores (a known fake-user habit).
+- Per-case swings on cases where the prompt went as typed (skipped-count 1.00 → 0.33, env-example 0.83 → 0.30, paste-view-count 0.83 → 0.33, rw-test-report-only 0.60 → 0.33) are between identical prompts, so they are run-to-run noise.

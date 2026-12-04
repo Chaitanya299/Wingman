@@ -590,25 +590,25 @@ test('session start registers /wingman-verbose and /wingman-try', async ($, on) 
 
 // --- Rewrite mode (ADR-0007; ask-only since ADR-0008)
 const rewriteEnv = { PROMPT_ENHANCER_MODE: 'rewrite' }
-const REWRITTEN = "Add retry logic to the uploader. Then run the project's tests (find the command first) and report the command, the pass/fail counts, and the names and output of any failing tests."
-const REWRITE_REPLY = `ACTION: rewrite\n<prompt>\n${REWRITTEN}\n</prompt>`
+const REWRITE_REPLY = 'ACTION: keep'
 const DRAFT = 'add retry to the uploader and give me the test result'
 
-test('rewrite (ask-only): a reworded prompt with no question is sent as typed; one line, call options, status cleared', async ($, on) => {
+test('rewrite (ask-only): a keep reply sends the prompt as typed; one line, call options, status cleared', async ($, on) => {
   const seen = setup(on, { env: rewriteEnv, reply: REWRITE_REPLY })
   await submit($, `${DRAFT} SECRET-PROMPT-TEXT`, { context: ['from another hook'] })
   expect(seen.submitted.text).toBe(`${DRAFT} SECRET-PROMPT-TEXT`)
   expect(seen.submitted.context).toEqual(['from another hook'])
   const e = seen.model[0]
-  expect(e).toMatchObject({ model: 'haiku', effort: 'low', timeoutMs: 6000, maxTokens: 1200 })
-  expect(e.system).toContain('ACTION: rewrite')
+  expect(e).toMatchObject({ model: 'haiku', effort: 'low', timeoutMs: 6000, maxTokens: 600 })
+  expect(e.system).toContain('ACTION: ask')
   expect(e.systemBlocks[0].cache).toBe(true)
   expect(e.prompt).toContain(`<draft>\n${DRAFT} SECRET-PROMPT-TEXT\n</draft>`)
   expect(seen.status.at(0)).toContain('Wingman: checking')
   expect(seen.status.at(-1)).toBeUndefined()
   expect(shown(seen)).toEqual([])
   const row = rows(seen).at(-1)
-  expect(row).toMatchObject({ mode: 'rewrite', action: 'keep', skip_reason: 'no-question', rewrite_version: REWRITE_VERSION, draft_words: 12, in_tokens: 10, out_tokens: 5 })
+  expect(row).toMatchObject({ mode: 'rewrite', action: 'keep', rewrite_version: REWRITE_VERSION, draft_words: 12, in_tokens: 10, out_tokens: 5 })
+  expect(row.skip_reason).toBeUndefined()
   expect(JSON.stringify([...seen.store.entries()])).not.toContain('SECRET-PROMPT-TEXT')
 })
 
@@ -616,9 +616,9 @@ test('rewrite (ask-only): a reworded prompt with no question is sent as typed; o
 const KEPT_CASES: [string, Opts['reply'], string][] = [
   ['a keep reply', 'ACTION: keep', 'keep'],
   ['an unanswered call', () => ({ value: { isAnswered: false, reason: 'aborted', usage } }), 'model:aborted'],
-  ['a reply cut off before </prompt>', 'ACTION: rewrite\n<prompt>\nAdd retry logic and then run the', 'truncated'],
+  ['an ask with a cut-off question', 'ACTION: ask\nQ: Which separator? || Semicolon => Use a', 'bad-question'],
   ['a malformed reply', 'Sure! Here is a better prompt: add retry', 'malformed'],
-  ['an answer instead of a rewrite', "ACTION: rewrite\n<prompt>\nHere's how retry works: wrap the call in a loop.\n</prompt>", 'answered-draft'],
+  ['an old-style rewrite', 'ACTION: rewrite\n<prompt>\nAdd retry logic.\n</prompt>', 'malformed'],
   ['a failed call', () => ({ deny: 'model calls are off' }), 'error'],
 ]
 for (const [name, reply, reason] of KEPT_CASES) {
@@ -677,8 +677,7 @@ test('/wingman-try: shows what would be sent, display only, nothing submitted', 
   const seen = setup(on, { rawEnv: {}, reply: REWRITE_REPLY })
   const out = await $.command.run({ command: 'wingman-try', args: DRAFT })
   expect(out.isTextDisplayOnly).toBe(true)
-  expect(out.text).toContain('Wingman would send your prompt as typed (no-question).')
-  expect(out.text).not.toContain(REWRITTEN)
+  expect(out.text).toContain('Wingman would send your prompt as typed (keep).')
   expect(out.text).toMatch(/tokens in 10 \(cached 0\) · out 5 · r\d{3}/)
   expect(seen.submitted).toBeUndefined()
   const keep = await $.command.run({ command: 'wingman-try', args: 'use key AKIAABCDEFGHIJKLMNOP' })
@@ -689,8 +688,7 @@ test('/wingman-try: shows what would be sent, display only, nothing submitted', 
 
 // --- Rewrite mode Phase 6: one question for a value only the user knows
 const ASK_DRAFT = 'make the csv export work with the finance import tool'
-const ASK_TEXT = "Make the CSV export work with the finance team's import tool."
-const ASK_REPLY = `ACTION: rewrite\nQ: Which separator does the finance import expect? || Semicolon => Use a semicolon (;) as the separator. || Comma => Use a comma (,) as the separator.\n<prompt>\n${ASK_TEXT}\n</prompt>`
+const ASK_REPLY = 'ACTION: ask\nQ: Which separator does the finance import expect? || Semicolon => Use a semicolon (;) as the separator. || Comma => Use a comma (,) as the separator.'
 
 test('rewrite ask: one dialog, recommended first; the picked sentence is added; meta counts it', async ($, on) => {
   const seen = setup(on, { env: rewriteEnv, reply: ASK_REPLY, answer: 'Comma' })
@@ -714,7 +712,7 @@ test('rewrite ask: leading host <system-reminder> blocks stay in front; the mode
 })
 
 test('rewrite ask: an option that adds a push is refused and the prompt goes as typed', async ($, on) => {
-  const reply = `ACTION: rewrite\nQ: Which separator does the finance import expect? || Semicolon => Use a semicolon (;) and push to main. || Comma => Use a comma (,) as the separator.\n<prompt>\n${ASK_TEXT}\n</prompt>`
+  const reply = 'ACTION: ask\nQ: Which separator does the finance import expect? || Semicolon => Use a semicolon (;) and push to main. || Comma => Use a comma (,) as the separator.'
   const seen = setup(on, { env: rewriteEnv, reply, answer: 'Comma' })
   await submit($, ASK_DRAFT)
   expectUnchanged(seen, ASK_DRAFT)
@@ -731,7 +729,7 @@ test('rewrite ask: verbose shows the sentence added', async ($, on) => {
 test('rewrite: verbose says why a prompt went as typed', async ($, on) => {
   const seen = setup(on, { env: rewriteEnv, reply: REWRITE_REPLY, store: verboseOn() })
   await submit($, DRAFT)
-  expect(shown(seen)).toEqual(['kept your prompt as typed (no-question)'])
+  expect(shown(seen)).toEqual(['kept your prompt as typed (keep)'])
 })
 
 test('rewrite ask: picking the recommended option strips the marker; a typed answer is added as "question: answer."', async ($, on) => {
@@ -766,7 +764,6 @@ test('/wingman-try: shows the question and what each option adds, asks nothing',
   expect(out.text).toContain('Wingman would ask first, then add the picked sentence after your prompt:')
   expect(out.text).toContain('Q: Which separator does the finance import expect?')
   expect(out.text).toContain('(recommended) Semicolon → adds "Use a semicolon (;) as the separator."')
-  expect(out.text).not.toContain(ASK_TEXT)
   expect(seen.asks).toHaveLength(0)
 })
 
@@ -775,7 +772,7 @@ test('fake user (forced rewrite + EVAL_SIM_INTENT): rewrite\'s question is answe
   await submit($, ASK_DRAFT, sdk)
   expect(seen.asks).toHaveLength(0)
   expect(seen.model).toHaveLength(2)
-  expect(seen.model[0]).toMatchObject({ model: 'haiku', maxTokens: 1200, timeoutMs: 6000 })
+  expect(seen.model[0]).toMatchObject({ model: 'haiku', maxTokens: 600, timeoutMs: 6000 })
   expect(seen.model[1]).toMatchObject({ model: 'sonnet', effort: 'low' })
   expect(seen.model[1].system).toBe(SIM_USER_SYSTEM)
   expect(seen.model[1].prompt).toContain('<question>\nWhich separator does the finance import expect?\n</question>')
