@@ -1,0 +1,715 @@
+// Replay the evaluation set as typed: one headless claude run per prompt, each in its own git worktree.
+//   bun run evals/replay.ts --max-cost-usd 40 [--runs 3] [--ids a,b] [-j 1]
+//   bun run evals/replay.ts --check-baseline   each check must fail at its commit, fail on wrong.txt, pass on the reference
+// Options: --prompts evals/prompts.jsonl  --cases evals/cases  --out evals/runs/<stamp>
+//          --worktrees <dir>  (default: ~/jarvis-worktrees for ~/jarvis, ~/wingman-worktrees for every other repo)
+//          --claude "<command>"  (default: claude; tests use "bun evals/fake-claude.ts")
+// Per run it records: check passed, turns, total cost, cache read and write tokens, start-up time (launch to the
+// first JSON event), wall time. Method from prompt-enhancer/evals/fair.py: child_env(), the --max-cost-usd budget
+// gate (reserve before a run, settle to the real cost after), stop on a usage limit, N runs per prompt.
+// Start-up times are comparable only at -j 1: parallel runs share the CPU.
+// Output (prompt text, streams, answers) goes to evals/runs/, which is git-ignored: the repo is public.
+// Accepted residual risks (lead, round 3): scrub() keeps a key that follows a `/` (as in a URL path) as a path; and
+// --check-baseline's reference step runs in the worktree its earlier steps touched (hidden tests copied in), while a
+// real replay checks a clean worktree once. And (the developer, 5 Dec 2026, "Accept it") the 7 portfolio rows' project
+// hook (.claude/helpers/hook-handler.cjs) appends one line per hook event to $HOME/.claude-hook-debug.log, the
+// developer's own existing file. Not removable without losing the sign-in: Claude Code still updates ~/.claude.json
+// and its local state.
+// Settings (the developer, 5 Dec 2026, "Project settings only"): each run loads only the repo's tracked
+// .claude/settings.json (--setting-sources project), so the user's settings (the rtk hook, user allow rules, plugins)
+// and every settings.local.json (a worktree reads the main checkout's) stay out. Both arms run the same way.
+// Also off in every run: auto memory (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1; it reads and writes the main repo's memory
+// folder under ~/.claude), every plugin the row's tracked settings enable, and the home folder's CLAUDE.md (the
+// developer, 5 Dec 2026, "Exclude it"); both through one --settings JSON built per row (rowSettings()). A fallback
+// model in the project settings is not overridden: a row whose main session ran on another model is counted.
+// Accepted (lead, round 6): the stafflo row's `ls *` can list file names outside the worktree; portfolio's agent-teams
+// env key and statusLine are the repo's own choices; with Jarvis's Read() deny rules, a compound `cd x && cat y` needs
+// approval, which -p denies.
+//   bun run evals/replay.ts --snapshot   one line per repo in the set: HEAD, worktrees, refs, stashes, status (read-only)
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import type { Subprocess } from 'bun'
+import type { ClaudeJsonResult, ModelUsage, TaskType } from '../engine/types.ts'
+
+const HOME = homedir()
+export const JARVIS = join(HOME, 'jarvis')
+export const JARVIS_PY = join(JARVIS, '.venv', 'bin', 'python')
+
+// ---- Run settings: every claude flag lives here (docs/sprint4/verified-flags.md rows 1 to 3) ----
+export const MODEL = 'claude-opus-5-5'  // the developer's baseline model (4 Dec 2026), full id so runs repeat
+export const EFFORT = 'xhigh'           // passed explicitly, not taken from ~/.claude/settings.json
+export const PERMISSION_MODE = 'acceptEdits'
+export const PER_RUN_BUDGET_USD = 5     // --max-budget-usd: a client-side estimate, "spend can pass the cap"
+export const MIN_RUN_BUDGET_USD = 0.5   // less headroom than this under --max-cost-usd: the run is not started
+/** Jarvis's self-checks, pre-approved so a headless run can run them. tests/test_* only:
+ *  tests/router-eval/run_eval.py would start about 120 nested claude -p runs. */
+export const JARVIS_ALLOWED_TOOLS = ['Bash(python3 tests/test_*)', `Bash(${JARVIS_PY} tests/test_*)`, 'Bash(sh tests/test_*)']
+/** Network and install commands, denied bare, with arguments, and in the `rtk <cmd>` form. The user's rtk hook no longer
+ *  loads (--setting-sources project); the list stays (lead, round 5) as a guard against a project's own allow rules
+ *  and a hook that approves by itself: deny rules beat a hook's "allow" (docs, permissions: "Precedence among rules,
+ *  hooks, and mods"). */
+const DENIED_COMMANDS = ['curl', 'wget', 'pip install', 'pip3 install', 'python3 -m pip', 'python -m pip', 'uv pip install',
+  'uv add', 'pipx install', 'npm install', 'npm i', 'npm ci', 'pnpm install', 'pnpm add', 'yarn install', 'yarn add',
+  'bun install', 'bun add', 'npx -y', 'npx --yes', 'brew', 'cargo install', 'go install', 'go get', 'docker pull', 'gh',
+  'ssh', 'scp', 'git push', 'git clone', 'git fetch', 'git pull', 'claude',
+  join(HOME, '.claude', 'skills', 'gstack', 'browse', 'dist', 'browse')]   // a browser; the user's local allow rules name it
+/** Denied with no space before the `*`, so a deny rule matches at least what an allow rule of that form matches:
+ *  `Bash(npx claude-flow*)` and `Bash(npx @claude-flow*)` (portfolio's project settings) match `npx claude-flow@alpha …`;
+ *  `node .claude/` (portfolio) would run any JS file the run writes there. Jarvis's project settings pre-approve its
+ *  scripts: proactive.py speaks, notifies, fetches the weather, runs `gh` and writes ~/.cache/jarvis; look.sh takes a
+ *  screen capture; project-status.sh runs git in every repo of projects.txt. */
+const DENIED_PREFIXES = ['npx claude-flow', 'npx @claude-flow', 'ollama pull', 'tailscale', 'node .claude/',
+  './scripts/proactive.py', './scripts/look.sh', './scripts/project-status.sh']
+// MCP servers that project settings pre-approve: claude-flow (portfolio; spawns agents; the developer, 5 Dec 2026: "Deny
+// in eval runs"), voicemode (Jarvis; speaks) and brain (Jarvis; reads files outside the worktree). No MCP server loads
+// anyway (--strict-mcp-config); the rules cover one that slips through.
+export const DISALLOWED_TOOLS = ['WebFetch', 'WebSearch', 'mcp__claude-flow__*', 'mcp__voicemode__*', 'mcp__brain__*', 'Bash(rtk proxy *)',
+  ...DENIED_COMMANDS.flatMap((c) => [`Bash(${c})`, `Bash(${c} *)`, `Bash(rtk ${c})`, `Bash(rtk ${c} *)`]),
+  ...DENIED_PREFIXES.flatMap((c) => [`Bash(${c}*)`, `Bash(rtk ${c}*)`])]
+export function claudeArgs(o: { allowedTools?: string[]; budgetUsd?: number; extraDeny?: string[]; settings?: string } = {}): string[] {
+  const tools = o.allowedTools ?? JARVIS_ALLOWED_TOOLS
+  return [
+    '-p',                                              // prompt comes on stdin, as tools/judge/judge.py sends it
+    '--output-format', 'stream-json', '--verbose',     // stream: first event gives start-up time; last is the json result
+    '--model', MODEL, '--effort', EFFORT,
+    '--permission-mode', PERMISSION_MODE,              // never bypassPermissions; never --bare (plan sign-in, hooks, CLAUDE.md)
+    ...(tools.length ? ['--allowedTools', tools.join(',')] : []),
+    '--disallowedTools', [...DISALLOWED_TOOLS, ...(o.extraDeny ?? [])].join(','),
+    '--max-budget-usd', String(o.budgetUsd ?? PER_RUN_BUDGET_USD),
+    // No MCP in any eval run (the developer, 5 Dec 2026): with no --mcp-config, no server loads, user-scope or .mcp.json
+    // (claude-flow and voicemode would fetch @latest packages at every start).
+    '--strict-mcp-config',
+    // Nothing saved under ~/.claude/projects (the developer, 5 Dec 2026, "Don't save them"; verified-flags row 9).
+    // Each run is one turn, so nothing needs --resume.
+    '--no-session-persistence',
+    // Only the repo's tracked .claude/settings.json (the developer, 5 Dec 2026, "Project settings only"). `claude --help`
+    // 2.1.332: "Comma-separated list of setting sources to load (user, project, local)."
+    '--setting-sources', 'project',
+    // The run-time settings, one JSON (rowSettings()). --settings loads as the flag source, after the project source,
+    // so its values win (2.1.332: sources merge in the order user, project, local, flag, policy).
+    '--settings', o.settings ?? runSettings({}),
+  ]
+}
+
+/** The `--settings` JSON: each plugin `enabled` names turned off, and the home folder's CLAUDE.md excluded
+ *  (`claudeMdExcludes`: absolute paths or globs, matched against the absolute path of User, Project and Local memory
+ *  files). Built at run time, so no path or plugin name is written into this file. */
+export function runSettings(enabled: Record<string, unknown>): string {
+  return JSON.stringify({ enabledPlugins: Object.fromEntries(Object.keys(enabled).map((k) => [k, false])),
+    claudeMdExcludes: [join(HOME, 'CLAUDE.md')] })
+}
+
+/** What the row's tracked project settings (read at its commit) need undone for the run:
+ *  - deny rules for their additionalDirectories (Jarvis's list other repos' main checkouts): with acceptEdits those
+ *    would be readable and writable with no prompt;
+ *  - the --settings JSON, with every plugin they enable turned off.
+ *  A settings file that does not parse is skipped by Claude Code too. */
+export async function rowSettings(repo: string, commit: string, wt: string): Promise<{ deny: string[]; settings: string }> {
+  const r = await run(['git', '-C', repo, 'show', `${commit}:.claude/settings.json`])
+  let tracked: any = {}
+  try { tracked = r.code === 0 ? JSON.parse(r.out) ?? {} : {} } catch { /* skipped */ }
+  const dirs: unknown = tracked.permissions?.additionalDirectories
+  const deny = (Array.isArray(dirs) ? dirs : []).flatMap((d) => {
+    const abs = resolve(wt, String(d).replace(/^~(?=\/|$)/, HOME))
+    return abs === wt || abs.startsWith(`${wt}/`) ? [] : [`Read(/${abs}/**)`, `Edit(/${abs}/**)`]   // `//path`: absolute
+  })
+  const plugins = tracked.enabledPlugins
+  return { deny, settings: runSettings(plugins && typeof plugins === 'object' && !Array.isArray(plugins) ? plugins : {}) }
+}
+
+/** The claude run's environment: childEnv(), no PWD, OLDPWD or INIT_CWD (they would tell the run where the harness and
+ *  the case folders are), and switches so nothing is fetched or written outside the worktree by the tools it starts. */
+export function runEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const e = childEnv(env)
+  for (const k of ['PWD', 'OLDPWD', 'INIT_CWD']) delete e[k]
+  return { ...e,
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',          // no memory from, or written to, ~/.claude/projects/<main repo>/memory
+    PYTHONDONTWRITEBYTECODE: '1',                   // python it starts (Jarvis's ~/jarvis/.venv/bin/python) writes no __pycache__
+    PYTEST_ADDOPTS: '-p no:cacheprovider',         // pytest it runs writes no .pytest_cache
+    npm_config_offline: 'true',                    // npm and npx never fetch a package
+  }
+}
+export const RUN_TIMEOUT_MS = 20 * 60_000
+export const CHECK_TIMEOUT_MS = 5 * 60_000
+export const CHECK_RERUNS = 3           // a check whose two results differ runs this many more times
+const LIMIT_RE = /usage limit|rate limit|limit reached|out of (extra )?usage/i
+export const TASK_TYPES = ['quick_edit', 'bug_fix', 'debug', 'performance', 'security', 'feature', 'ui_change',
+  'api_integration', 'refactor', 'migration', 'tests', 'codebase_question', 'concept_question', 'design_decision',
+  'planning', 'code_review', 'writing', 'data_script', 'devops_config', 'housekeeping'] as const satisfies readonly TaskType[]
+
+/** Ported from tools/judge/judge.py child_env(), widened by verified-flags row 11 and the lead (4 Dec 2026): no
+ *  ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE, no CLAUDE* variable except CLAUDE_CODE_OAUTH_TOKEN
+ *  (so the plan sign-in is used, the plugin sees a headless run, and an inherited CLAUDE_CODE_SIMPLE=1 can't make it
+ *  bare), and no EVAL_* (fair.py run_eval drops them: EVAL_PROMPT_ENHANCER_MODE would switch the plugin on). */
+export function childEnv(env: Record<string, string | undefined>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) continue
+    if (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN' || k === 'ANTHROPIC_PROFILE') continue
+    if (k.startsWith('CLAUDE') && k !== 'CLAUDE_CODE_OAUTH_TOKEN') continue
+    if (k.startsWith('EVAL_')) continue
+    out[k] = v
+  }
+  return out
+}
+
+// ---- The prompt set ----
+export interface EvalPrompt {
+  id: string; text: string; task_type: TaskType; source_session: string; repo: string; commit: string
+  /** Shell run in the worktree; exit 0 = pass. Env: ANSWER (file with Claude's final answer), CASE (evals/cases/<id>,
+   *  hidden tests and references), REPO (the main checkout, read only), PYTHONDONTWRITEBYTECODE=1, JARVIS_PY,
+   *  COPY_HIDDEN (sh "$COPY_HIDDEN" copies $CASE/hidden/ into the worktree, dropping the .hidden suffix). */
+  check: string
+  setup?: string             // run once in a fresh worktree before claude, same env (e.g. cp -Rc "$REPO/node_modules" .)
+  allowed_tools?: string[]   // Bash patterns this repo's tests need; default JARVIS_ALLOWED_TOOLS
+  note?: string
+}
+
+export function loadPrompts(path: string): EvalPrompt[] {
+  const rows = readFileSync(path, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as EvalPrompt)
+  const ids = new Set<string>()
+  for (const r of rows) {
+    for (const k of ['id', 'text', 'task_type', 'source_session', 'repo', 'commit', 'check'] as const) {
+      if (typeof r[k] !== 'string' || !r[k]) throw new Error(`prompt ${r.id ?? '?'}: missing ${k}`)
+    }
+    if (!/^[\w-]+$/.test(r.id)) throw new Error(`prompt ${r.id}: id must match [A-Za-z0-9_-]+ (it names files and worktrees)`)
+    if (!(TASK_TYPES as readonly string[]).includes(r.task_type)) throw new Error(`prompt ${r.id}: unknown task_type ${r.task_type}`)
+    if (r.setup !== undefined && typeof r.setup !== 'string') throw new Error(`prompt ${r.id}: setup must be a string`)
+    if (r.allowed_tools !== undefined && (!Array.isArray(r.allowed_tools) ||
+      r.allowed_tools.some((t) => typeof t !== 'string' || t.includes(',') || /\bclaude\b/i.test(t)))) {
+      throw new Error(`prompt ${r.id}: allowed_tools must be strings with no comma and no claude command`)
+    }
+    if (ids.has(r.id)) throw new Error(`duplicate id ${r.id}`)
+    ids.add(r.id)
+  }
+  return rows
+}
+
+// ---- Child processes and worktrees, tracked so Ctrl-C leaves nothing behind ----
+let resolveStopped = () => {}
+const live = {
+  procs: new Set<Subprocess>(), worktrees: new Map<string, string>(),   // worktree path -> repo
+  groups: new WeakMap<Subprocess, Set<number>>(),   // process groups seen below each child; kept past untrack() for stopAll()
+  stopping: false, stopCode: 0, stopped: new Promise<void>((r) => { resolveStopped = r }),
+}
+let invocations = 0
+/** Unique per replay or --check-baseline call, and part of every worktree name, so two invocations never share one. */
+export const newStamp = () => `${process.pid}-${++invocations}`
+
+/** Every child runs in its own process group (spawn's `detached`, as drivers/headless.ts does), so a signal reaches
+ *  what it started too: Claude's tools and hooks, a check's test runner. */
+function signalGroup(p: Subprocess, signal: NodeJS.Signals) {
+  try { process.kill(-p.pid, signal) } catch { try { p.kill(signal) } catch { /* already gone */ } }
+}
+const OWN_PGID = Number(Bun.spawnSync(['ps', '-o', 'pgid=', '-p', String(process.pid)]).stdout.toString().trim())
+function track(p: Subprocess) { live.procs.add(p); live.groups.set(p, new Set()) }
+function untrack(p: Subprocess) { live.procs.delete(p) }
+/** Adds the process groups now below p to the ones seen. Claude Code starts its Bash tool shells and hooks `detached`,
+ *  each in a group of its own, which a signal to claude's group misses; once claude exits they hang off launchd, so
+ *  they are noted while it runs. A group with no process left is forgotten, so its number, if reused, is never hit.
+ *  ponytail: sampled (SAMPLE_MS while claude runs, and before each signal), so a detached process born and orphaned
+ *  between two samples escapes; an env marker read with `ps -E` would catch it. */
+async function noteGroups(p: Subprocess) {
+  const seen = live.groups.get(p)
+  if (!seen) return
+  let out: string
+  try {   // no ps (or no process slot for it): nothing noted, nothing thrown, so the interval, the timer and stopAll() go on
+    out = await new Response(Bun.spawn(['ps', '-A', '-o', 'pid=,ppid=,pgid='], { env: process.env /* the current PATH */, stdout: 'pipe', stderr: 'ignore' }).stdout).text()
+  } catch { return }
+  const rows = out.trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number))
+  const alive = new Set(rows.map((r) => r[2]))
+  for (const g of seen) if (!alive.has(g)) seen.delete(g)
+  const below = new Set([p.pid])
+  for (let grew = true; grew;) {
+    grew = false
+    for (const [pid, ppid, pgid] of rows) {
+      if (below.has(ppid!) && !below.has(pid!)) { below.add(pid!); if (pgid! > 1 && pgid !== OWN_PGID) seen.add(pgid!); grew = true }
+    }
+  }
+}
+/** Signals p's group and every group seen below it (walking the tree again first, while p may still live). */
+async function signalTree(p: Subprocess, signal: NodeJS.Signals) {
+  await noteGroups(p)
+  signalGroup(p, signal)
+  for (const g of live.groups.get(p) ?? []) try { process.kill(-g, signal) } catch { /* gone */ }
+}
+export const SAMPLE_MS = 250
+
+/** Stop: SIGTERM every child's group, wait at most 2 s, SIGKILL the groups, remove this invocation's worktrees. The
+ *  rows still queued come back `interrupted`; main() writes them, then the process exits with `code`. */
+export async function stopAll(code: number) {
+  if (live.stopping) return
+  live.stopping = true                       // run(), addWorktree() and new runs refuse from here on
+  live.stopCode = code
+  const procs = [...live.procs]
+  await Promise.all(procs.map((p) => signalTree(p, 'SIGTERM')))
+  await Promise.race([Promise.all(procs.map((p) => p.exited)), Bun.sleep(2000)])
+  await Promise.all(procs.map((p) => signalTree(p, 'SIGKILL')))   // what is left, a child that ignored SIGTERM too
+  for (const [path, repo] of live.worktrees) {
+    const r = Bun.spawnSync(['git', '-C', repo, 'worktree', 'remove', '--force', '--force', path], { stdout: 'ignore', stderr: 'ignore' })
+    if (r.exitCode !== 0) { rmSync(path, { recursive: true, force: true }); Bun.spawnSync(['git', '-C', repo, 'worktree', 'prune']) }
+  }
+  live.worktrees.clear()
+  resolveStopped()
+  setTimeout(() => process.exit(code), 10_000)   // main() normally exits first, once its rows are written
+}
+export function exitCleanlyOnSignals() {
+  process.on('SIGINT', () => stopAll(130))
+  process.on('SIGTERM', () => stopAll(130))
+  process.on('SIGHUP', () => stopAll(129))
+}
+
+/** Async spawn (spawnSync would block the event loop and skew start-up times of the other runs). */
+async function run(cmd: string[], o: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; quiet?: boolean } = {}) {
+  if (live.stopping) throw new Error('stopping')
+  const p = Bun.spawn(cmd, { cwd: o.cwd, env: o.env, detached: true, stdout: o.quiet ? 'ignore' : 'pipe', stderr: o.quiet ? 'ignore' : 'pipe' })
+  track(p)
+  const timer = o.timeoutMs ? setTimeout(() => signalGroup(p, 'SIGKILL'), o.timeoutMs) : undefined
+  try {
+    const [out, err, code] = await Promise.all([
+      o.quiet ? '' : new Response(p.stdout as ReadableStream).text(), o.quiet ? '' : new Response(p.stderr as ReadableStream).text(), p.exited])
+    return { code, out, err }
+  } finally {
+    clearTimeout(timer)
+    untrack(p)
+  }
+}
+
+export function worktreeRoot(repo: string) {
+  return resolve(repo) === JARVIS ? join(HOME, 'jarvis-worktrees') : join(HOME, 'wingman-worktrees')
+}
+export function worktreePath(p: EvalPrompt, stamp: string, suffix: string, root?: string) {
+  return join(root ?? worktreeRoot(p.repo), `${basename(resolve(p.repo)).replace(/[^\w.-]+/g, '-')}-${p.id}-${stamp}-${suffix}`)
+}
+
+/** Worktrees under the roots: this invocation's (its stamp is in the name) and everyone else's (other or killed
+ *  invocations), which are named, never removed. */
+export function leftoverWorktrees(repos: string[], roots: string[], stamp: string) {
+  const under = roots.flatMap((r) => [r, existsSync(r) ? realpathSync(r) : r]).map((r) => `${r}/`)
+  const ours: string[] = [], stale: string[] = []
+  for (const repo of new Set(repos)) {
+    for (const l of Bun.spawnSync(['git', '-C', repo, 'worktree', 'list', '--porcelain']).stdout.toString().split('\n')) {
+      const path = l.startsWith('worktree ') ? l.slice(9) : ''
+      if (path && under.some((u) => path.startsWith(u))) (path.includes(`-${stamp}-`) ? ours : stale).push(path)
+    }
+  }
+  return { ours, stale }
+}
+
+export async function addWorktree(repo: string, path: string, commit: string) {
+  if (live.stopping) throw new Error('stopping')
+  // Names carry this invocation's stamp, so a path that exists belongs to someone else: never removed here.
+  if (existsSync(path)) throw new Error(`${path} already exists and is not this run's`)
+  live.worktrees.set(path, repo)                          // before the add, so a signal mid-add still cleans it
+  const r = await run(['git', '-C', repo, 'worktree', 'add', '--detach', '--quiet', path, commit])
+  if (r.code !== 0) throw new Error(`git worktree add ${path} ${commit}: ${r.err.trim().slice(0, 300)}`)
+}
+
+export async function removeWorktree(repo: string, path: string) {
+  if (live.stopping || !live.worktrees.has(path)) return   // stopAll() removes them; never someone else's
+  const r = await run(['git', '-C', repo, 'worktree', 'remove', '--force', '--force', path])   // twice: also a locked one (a killed add)
+  if (r.code !== 0) { rmSync(path, { recursive: true, force: true }); await run(['git', '-C', repo, 'worktree', 'prune']) }
+  live.worktrees.delete(path)
+}
+
+export function checkEnv(p: EvalPrompt, cases: string, answerFile: string): Record<string, string> {
+  return { ...childEnv(process.env), ANSWER: resolve(answerFile), CASE: resolve(cases, p.id), REPO: resolve(p.repo),
+    PYTHONDONTWRITEBYTECODE: '1', JARVIS_PY, COPY_HIDDEN: join(import.meta.dir, 'copy-hidden.sh') }
+}
+
+export interface CheckResult { pass: boolean; flaky: boolean; runs: number }
+/** Runs the check twice. If the two differ it runs CHECK_RERUNS more: if those agree that is the result, else the
+ *  check is flaky and the row is left out of the numbers (risks: flaky checks spoil the baseline). */
+export async function runCheck(check: string, cwd: string, env: Record<string, string>, timeoutMs = CHECK_TIMEOUT_MS): Promise<CheckResult> {
+  const once = async () => (await run(['bash', '-c', check], { cwd, env, timeoutMs, quiet: true })).code === 0
+  const a = await once(), b = await once()
+  if (a === b) return { pass: a, flaky: false, runs: 2 }
+  const more: boolean[] = []
+  for (let i = 0; i < CHECK_RERUNS; i++) more.push(await once())
+  const settled = more.every((x) => x === more[0])
+  return { pass: settled && more[0]!, flaky: !settled, runs: 2 + CHECK_RERUNS }
+}
+
+async function setup(p: EvalPrompt, wt: string, env: Record<string, string>) {
+  if (!p.setup) return
+  const s = await run(['bash', '-c', p.setup], { cwd: wt, env, timeoutMs: CHECK_TIMEOUT_MS, quiet: true })
+  if (s.code !== 0) throw new Error(`setup exited ${s.code}`)
+}
+
+// ---- One run ----
+export interface RunRow {
+  id: string; run: number; task_type: string
+  /** Left out of the numbers: limit (stopped by or after a usage limit), budget (not started, --max-cost-usd reached),
+   *  setup_error, and interrupted (cut or not started because of Ctrl-C or another stop signal). */
+  status: 'ok' | 'run_error' | 'timeout' | 'process' | 'budget' | 'limit' | 'setup_error' | 'interrupted'
+  success: boolean; check_flaky: boolean; check_runs: number; budget_usd: number; strict_mcp: boolean
+  num_turns: number | null; total_cost_usd: number; cache_read_tokens: number; cache_write_tokens: number
+  input_tokens: number; output_tokens: number; models: string[]
+  /** Models in modelUsage other than MODEL (helpers such as a small model for titles show up here too). */
+  other_models: string[]
+  /** The main session answered on a model other than MODEL: a fallback (Jarvis's project settings list fallback models). */
+  off_model: boolean
+  startup_ms: number | null; wall_ms: number; duration_api_ms: number | null
+  subtype: string | null; permission_denials: number; asked: boolean; session_id: string | null
+  error?: string
+}
+
+/** The stream's events, and its result event (the whole stdout when --output-format json). */
+export function parseStream(stdout: string): { events: any[]; result: ClaudeJsonResult | null } {
+  const events: any[] = []
+  for (const line of stdout.split('\n')) {
+    if (!line.trim()) continue
+    try { events.push(JSON.parse(line)) } catch { /* a stray non-JSON line: skipped */ }
+  }
+  const result = [...events].reverse().find((e) => e?.type === 'result') ?? null
+  return { events, result }
+}
+
+/** Models of the main session's assistant messages (not a subagent's; not Claude Code's own `<synthetic>` ones). */
+export function mainModels(events: any[]): string[] {
+  return [...new Set(events.filter((e) => e?.type === 'assistant' && !e.parent_tool_use_id)
+    .map((e) => e.message?.model).filter((m): m is string => typeof m === 'string' && m !== '<synthetic>'))]
+}
+
+/** Cache and token totals over every model (modelUsage counts subagents; usage undercounts, verified-flags row 2). */
+export function usageTotals(r: ClaudeJsonResult) {
+  const mu = Object.values(r.modelUsage ?? {}) as ModelUsage[]
+  if (mu.length) {
+    const sum = (k: keyof ModelUsage) => mu.reduce((a, m) => a + (Number(m[k]) || 0), 0)
+    return { cache_read: sum('cacheReadInputTokens'), cache_write: sum('cacheCreationInputTokens'),
+      input: sum('inputTokens'), output: sum('outputTokens') }
+  }
+  const u = r.usage
+  return { cache_read: u?.cache_read_input_tokens ?? 0, cache_write: u?.cache_creation_input_tokens ?? 0,
+    input: u?.input_tokens ?? 0, output: u?.output_tokens ?? 0 }
+}
+
+/** Ported from fair.py asks(): the answer ends a sentence with '?' outside code, so a plain run stopped to ask. */
+export function asks(text: string): boolean {
+  const t = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '')
+  return /\?(?=\s|$|[*_)"'\]])/.test(t)
+}
+
+export interface ReplayOptions {
+  out: string; cases: string; claude: string[]; runs: number; jobs: number; maxCostUsd: number
+  worktrees?: string; timeoutMs?: number; stamp?: string; log?: (s: string) => void
+  killAfterMs?: number   // after a timeout's SIGTERM, SIGKILL this much later (default 10 s; tests shorten it)
+}
+
+/** Every prompt x runs. Rows are written to <out>/runs.jsonl as they finish. */
+export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<RunRow[]> {
+  const log = o.log ?? ((s: string) => console.log(s))
+  mkdirSync(o.out, { recursive: true })
+  const state = { spent: 0, limit: false }
+  const stamp = o.stamp ?? newStamp()
+  const queue = [...Array(o.runs).keys()].flatMap((r) => prompts.map((p) => ({ p, run: r + 1 })))   // run 1 of all, then run 2...
+  const rows: RunRow[] = []
+
+  const one = async ({ p, run: n }: { p: EvalPrompt; run: number }): Promise<RunRow> => {
+    const base: RunRow = { id: p.id, run: n, task_type: p.task_type, status: 'ok', success: false, check_flaky: false,
+      check_runs: 0, budget_usd: 0, strict_mcp: true, num_turns: null, total_cost_usd: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+      input_tokens: 0, output_tokens: 0, models: [], other_models: [], off_model: false, startup_ms: null, wall_ms: 0, duration_api_ms: null, subtype: null,
+      permission_denials: 0, asked: false, session_id: null }
+    if (live.stopping) return { ...base, status: 'interrupted' }
+    if (state.limit) return { ...base, status: 'limit' }
+    // The run may spend up to its --max-budget-usd, so that whole amount is reserved, never more than the cap left.
+    const budget = Math.round(Math.min(PER_RUN_BUDGET_USD, o.maxCostUsd - state.spent) * 100) / 100
+    if (budget < MIN_RUN_BUDGET_USD) return { ...base, status: 'budget' }
+    state.spent += budget
+    base.budget_usd = budget
+    const wt = worktreePath(p, stamp, `r${n}`, o.worktrees)
+    const tag = resolve(o.out, `${p.id}-r${n}`)
+    const answerFile = `${tag}.answer.txt`
+    const env = checkEnv(p, o.cases, answerFile)
+    try {
+      try {
+        await addWorktree(p.repo, wt, p.commit)
+        await setup(p, wt, env)
+      } catch (e) {
+        state.spent -= budget
+        return { ...base, status: 'setup_error', error: String(e).slice(0, 300) }
+      }
+      const rs = await rowSettings(p.repo, p.commit, wt)
+      if (live.stopping) throw new Error('stopping')
+      const t0 = performance.now()
+      let first: number | null = null
+      const proc = Bun.spawn([...o.claude, ...claudeArgs({ allowedTools: p.allowed_tools, budgetUsd: budget, extraDeny: rs.deny, settings: rs.settings })], {
+        cwd: wt, env: runEnv(process.env), detached: true, stdin: new Blob([p.text]), stdout: 'pipe', stderr: 'pipe',
+      })
+      track(proc)
+      const sampler = setInterval(() => noteGroups(proc).catch(() => {}), SAMPLE_MS)
+      let timedOut = false
+      let killTimer: ReturnType<typeof setTimeout> | undefined
+      const timer = setTimeout(() => {
+        timedOut = true
+        signalTree(proc, 'SIGTERM').catch(() => {})
+        killTimer = setTimeout(() => signalTree(proc, 'SIGKILL').catch(() => {}), o.killAfterMs ?? 10_000)
+      }, o.timeoutMs ?? RUN_TIMEOUT_MS)
+      let stdout = '', stderr = '', code: number, ended: number | undefined
+      try {
+        const stderrP = new Response(proc.stderr).text()   // drained alongside stdout, so a chatty stderr can't block the run
+        const dec = new TextDecoder()
+        for await (const chunk of proc.stdout) {
+          stdout += dec.decode(chunk, { stream: true })
+          if (first === null && stdout.includes('\n')) first = performance.now() - t0   // first complete JSON line
+        }
+        stderr = await stderrP
+        code = await proc.exited
+        ended = performance.now()   // wall time stops here, not after the clean-up below
+      } finally {
+        clearInterval(sampler)
+        clearTimeout(timer)
+        clearTimeout(killTimer)   // claude is gone: a late SIGKILL would hit whoever has its group number by then
+        // The run is over (or streaming threw): nothing it started outlives it, as drivers/headless.ts does per turn.
+        if (!live.stopping) await signalTree(proc, 'SIGKILL')
+        untrack(proc)
+      }
+      const wall = (ended ?? performance.now()) - t0
+      writeFileSync(`${tag}.stream.jsonl`, stdout)
+      const { events, result } = parseStream(stdout)
+      const answer = result?.result ?? ''
+      writeFileSync(answerFile, answer)
+      const row: RunRow = { ...base, startup_ms: first === null ? null : Math.round(first), wall_ms: Math.round(wall),
+        off_model: mainModels(events).some((m) => m !== MODEL) }
+      if (result) {
+        const t = usageTotals(result)
+        Object.assign(row, { num_turns: result.num_turns ?? null, total_cost_usd: result.total_cost_usd ?? 0,
+          cache_read_tokens: t.cache_read, cache_write_tokens: t.cache_write, input_tokens: t.input, output_tokens: t.output,
+          models: Object.keys(result.modelUsage ?? {}), other_models: Object.keys(result.modelUsage ?? {}).filter((m) => m !== MODEL),
+          duration_api_ms: result.duration_api_ms ?? null,
+          subtype: result.subtype ?? null, permission_denials: result.permission_denials?.length ?? 0,
+          asked: asks(answer), session_id: result.session_id ?? null })
+        state.spent += row.total_cost_usd - budget   // settled; with no result the cost is unknown, so the reservation stays
+      }
+      const limited = result
+        ? result.is_error && !/^error_max/.test(result.subtype ?? '') && /limit/i.test(answer)
+        : LIMIT_RE.test(stderr)
+      if (limited) {
+        state.limit = true
+        return { ...row, status: 'limit', error: (answer || stderr).trim().slice(0, 300) }
+      }
+      if (timedOut) return { ...row, status: 'timeout' }
+      if (!result) return { ...row, status: 'process', error: `exit ${code}: ${stderr.trim().slice(0, 300)}` }
+      if (result.is_error) return { ...row, status: 'run_error', error: `${result.subtype}: ${answer.slice(0, 200)}` }
+      const c = await runCheck(p.check, wt, env)
+      return { ...row, success: c.pass, check_flaky: c.flaky, check_runs: c.runs }
+    } catch (e) {   // e.g. the claude command is missing: recorded on the row, the other runs go on
+      return { ...base, status: 'process', error: String(e).slice(0, 300) }
+    } finally {
+      await removeWorktree(p.repo, wt)
+    }
+  }
+
+  const todo = [...queue]
+  const worker = async () => {
+    for (let job = todo.shift(); job; job = todo.shift()) {
+      const row = await one(job)
+      if (live.stopping && row.status !== 'ok') row.status = 'interrupted'   // cut by the stop, not a failure of the run
+      rows.push(row)
+      writeFileSync(join(o.out, 'runs.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+      log(`${row.id} r${row.run}: ${row.status}${row.status === 'ok' ? (row.success ? ' PASS' : ' fail') : ''}` +
+        `${row.check_flaky ? ' (flaky check)' : ''} turns=${row.num_turns ?? '-'} $${row.total_cost_usd.toFixed(4)}` +
+        ` startup=${row.startup_ms ?? '-'}ms wall=${row.wall_ms}ms (spent $${state.spent.toFixed(2)} of $${o.maxCostUsd})`)
+    }
+  }
+  await Promise.all([...Array(Math.max(1, o.jobs))].map(worker))
+  return rows
+}
+
+// ---- --check-baseline: every check is proven before any paid run ----
+export interface BaselineRow { id: string; task_type: string; ok: boolean; before?: CheckResult; wrong?: CheckResult; reference?: CheckResult; error?: string }
+
+/** At the recorded commit with no work done the check must fail; on wrong.txt (if any) it must fail; with
+ *  reference.patch applied and reference.txt as the answer (either or both) it must pass. Each step runs twice. */
+export async function checkBaseline(prompts: EvalPrompt[], o: { cases: string; worktrees?: string; log?: (s: string) => void }) {
+  const log = o.log ?? ((s: string) => console.log(s))
+  const tmp = mkdtempSync(join(tmpdir(), 'wingman-baseline-'))
+  const empty = join(tmp, 'empty-answer.txt')
+  writeFileSync(empty, '')
+  const out: BaselineRow[] = []
+  const stamp = newStamp()
+  try {
+    for (const p of prompts) {
+      const dir = resolve(o.cases, p.id)
+      const [patch, ref, wrong] = ['reference.patch', 'reference.txt', 'wrong.txt'].map((f) => join(dir, f)) as [string, string, string]
+      const wt = worktreePath(p, stamp, 'check', o.worktrees)
+      const r: BaselineRow = { id: p.id, task_type: p.task_type, ok: false }
+      try {
+        if (!existsSync(patch) && !existsSync(ref)) throw new Error('no reference.patch or reference.txt')
+        await addWorktree(p.repo, wt, p.commit)
+        await setup(p, wt, checkEnv(p, o.cases, empty))
+        r.before = await runCheck(p.check, wt, checkEnv(p, o.cases, empty))
+        if (existsSync(wrong)) r.wrong = await runCheck(p.check, wt, checkEnv(p, o.cases, wrong))
+        if (existsSync(patch)) {
+          const a = await run(['git', 'apply', '--whitespace=nowarn', patch], { cwd: wt })
+          if (a.code !== 0) throw new Error(`reference.patch does not apply: ${a.err.trim().slice(0, 200)}`)
+        }
+        r.reference = await runCheck(p.check, wt, checkEnv(p, o.cases, existsSync(ref) ? ref : empty))
+        const fails = (c?: CheckResult) => !c || (!c.pass && !c.flaky)
+        r.ok = fails(r.before) && fails(r.wrong) && r.reference.pass && !r.reference.flaky
+      } catch (e) {
+        r.error = String(e).slice(0, 300)
+      } finally {
+        await removeWorktree(p.repo, wt)
+      }
+      out.push(r)
+      const v = (c?: CheckResult) => (!c ? '-' : c.flaky ? 'FLAKY' : c.pass ? 'pass' : 'fail')
+      log(`${p.id.padEnd(22)} ${p.task_type.padEnd(18)} ${p.commit.slice(0, 8)}  at commit: ${v(r.before).padEnd(5)} wrong.txt: ` +
+        `${v(r.wrong).padEnd(5)} reference: ${v(r.reference).padEnd(5)} ${r.ok ? 'ok' : `BAD${r.error ? ` (${r.error})` : ''}`}`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+  return out
+}
+
+// ---- Numbers ----
+const median = (xs: number[]) => {
+  if (!xs.length) return null
+  const s = [...xs].sort((a, b) => a - b), m = s.length >> 1
+  return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2
+}
+const pct = (xs: number[], q: number) => {
+  if (!xs.length) return null
+  const s = [...xs].sort((a, b) => a - b)
+  return s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!
+}
+
+const NOT_RUN: RunRow['status'][] = ['budget', 'limit', 'setup_error', 'interrupted']
+/** Per run index. Left out of every number: rows not run (budget, limit, setup_error, interrupted) and rows whose
+ *  check stayed flaky. */
+export function perRun(rows: RunRow[]) {
+  const runs = [...new Set(rows.map((r) => r.run))].sort((a, b) => a - b)
+  return runs.map((run) => {
+    const all = rows.filter((r) => r.run === run)
+    const rs = all.filter((r) => !NOT_RUN.includes(r.status) && !r.check_flaky)
+    const passed = rs.filter((r) => r.success).length
+    const cost = rs.reduce((a, r) => a + r.total_cost_usd, 0)
+    const turns = rs.map((r) => r.num_turns).filter((x): x is number => x !== null)
+    const st = rs.map((r) => r.startup_ms).filter((x): x is number => x !== null)
+    return {
+      run, n: rs.length, passed, success_rate: rs.length ? passed / rs.length : null,
+      mean_turns: turns.length ? turns.reduce((a, b) => a + b, 0) / turns.length : null,
+      cost_total_usd: cost, cost_per_completed_usd: passed ? cost / passed : null,
+      cache_read: rs.reduce((a, r) => a + r.cache_read_tokens, 0), cache_write: rs.reduce((a, r) => a + r.cache_write_tokens, 0),
+      startup_p50_ms: median(st), startup_p95_ms: pct(st, 0.95), wall_p50_ms: median(rs.map((r) => r.wall_ms)),
+      asked: rs.filter((r) => r.asked).length, errors: rs.filter((r) => r.status !== 'ok').length,
+      off_model: all.filter((r) => r.off_model).length,
+      flaky: all.filter((r) => r.check_flaky).map((r) => r.id),
+      not_run: Object.fromEntries(NOT_RUN.map((s) => [s, all.filter((r) => r.status === s).length])),
+    }
+  })
+}
+
+export function summaryMarkdown(rows: RunRow[]): string {
+  const pr = perRun(rows)
+  const f = (x: number | null, d = 2) => (x === null ? '-' : x.toFixed(d))
+  const metrics: [string, (p: ReturnType<typeof perRun>[number]) => number | null, number][] = [
+    ['success rate', (p) => p.success_rate, 3], ['mean turns', (p) => p.mean_turns, 1],
+    ['cost per completed task (USD)', (p) => p.cost_per_completed_usd, 3], ['total cost (USD)', (p) => p.cost_total_usd, 3],
+    ['cache read tokens', (p) => p.cache_read, 0], ['cache write tokens', (p) => p.cache_write, 0],
+    ['start-up p50 (ms)', (p) => p.startup_p50_ms, 0], ['start-up p95 (ms)', (p) => p.startup_p95_ms, 0],
+    ['wall p50 (ms)', (p) => p.wall_p50_ms, 0],
+  ]
+  const head = `| metric | ${pr.map((p) => `run ${p.run}`).join(' | ')} | median | spread (max - min) |`
+  const sep = `|---|${pr.map(() => '---').join('|')}|---|---|`
+  const lines = metrics.map(([name, get, d]) => {
+    const xs = pr.map(get)
+    const ok = xs.filter((x): x is number => x !== null)
+    return `| ${name} | ${xs.map((x) => f(x, d)).join(' | ')} | ${f(median(ok), d)} | ${ok.length ? f(Math.max(...ok) - Math.min(...ok), d) : '-'} |`
+  })
+  const notes = pr.map((p) => `- run ${p.run}: ${p.passed}/${p.n} passed, ${p.errors} not finished, ${p.asked} ended on a question, ` +
+    `${p.off_model} ran the main session on a model other than ${MODEL}` +
+    (p.flaky.length ? `, flaky checks left out: ${p.flaky.join(', ')}` : '') +
+    (p.not_run.limit ? `, ${p.not_run.limit} stopped by the usage limit` : '') +
+    (p.not_run.budget ? `, ${p.not_run.budget} not started (--max-cost-usd)` : '') +
+    (p.not_run.setup_error ? `, ${p.not_run.setup_error} setup errors` : '') +
+    (p.not_run.interrupted ? `, ${p.not_run.interrupted} interrupted (stopped by a signal)` : ''))
+  return [head, sep, ...lines, '', ...notes, ''].join('\n')
+}
+
+// ---- Repo snapshot: before and after a replay, to show the main checkouts were not changed ----
+export const SNAPSHOT_METHOD = 'per repo: HEAD; `git worktree list` lines; `git for-each-ref` (count, hash); `git stash list` ' +
+  '(count, hash); `git --no-optional-locks status --porcelain` (hash; ignored files not covered). Hash: Bun.hash, hex. Read-only.'
+export function repoSnapshot(repo: string): string {
+  const g = (...a: string[]) => Bun.spawnSync(['git', '--no-optional-locks', '-C', repo, ...a], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString()
+  const n = (t: string) => t.trim().split('\n').filter(Boolean).length
+  const h = (t: string) => Bun.hash(t).toString(16)
+  const refs = g('for-each-ref'), stashes = g('stash', 'list')
+  return `${basename(repo)} head=${g('rev-parse', 'HEAD').trim().slice(0, 8)} worktrees=${n(g('worktree', 'list'))} ` +
+    `refs=${n(refs)} refs#=${h(refs)} stashes=${n(stashes)} stash#=${h(stashes)} status#=${h(g('status', '--porcelain'))}`
+}
+
+// ---- Command line ----
+function arg(argv: string[], k: string, d?: string) { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d }
+
+/** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments, 3 stopped by a usage limit. */
+export async function main(argv: string[]) {
+  const promptsPath = arg(argv, '--prompts', join(import.meta.dir, 'prompts.jsonl'))!
+  const cases = resolve(arg(argv, '--cases', join(import.meta.dir, 'cases'))!)
+  const wtArg = arg(argv, '--worktrees')
+  const worktrees = wtArg ? resolve(wtArg) : undefined
+  if (worktrees) {   // a worktree folder inside a repo would put run worktrees inside that repo's tree
+    let d = worktrees
+    while (!existsSync(d)) d = dirname(d)
+    if (Bun.spawnSync(['git', '-C', d, 'rev-parse', '--is-inside-work-tree'], { stdout: 'pipe', stderr: 'ignore' }).stdout.toString().trim() === 'true') {
+      console.error(`--worktrees ${worktrees} is inside a git work tree; pick a folder outside every repo`)
+      return 2
+    }
+  }
+  const ids = arg(argv, '--ids')?.split(',')
+  let prompts = loadPrompts(promptsPath)
+  if (ids) prompts = prompts.filter((p) => ids.includes(p.id))
+
+  if (argv.includes('--snapshot')) {
+    console.log(`# ${new Date().toISOString()} ${SNAPSHOT_METHOD}`)
+    for (const r of new Set(prompts.map((p) => p.repo))) console.log(repoSnapshot(r))
+    return 0
+  }
+  if (argv.includes('--check-baseline')) {
+    const rows = await checkBaseline(prompts, { cases, worktrees })
+    const bad = rows.filter((r) => !r.ok)
+    console.log(`${rows.length} checks: ${rows.length - bad.length} fail at their commit, fail on wrong.txt and pass on the ` +
+      `reference; ${bad.length} bad${bad.length ? `: ${bad.map((r) => r.id).join(', ')}` : ''}`)
+    return bad.length ? 1 : 0
+  }
+
+  const cap = arg(argv, '--max-cost-usd')
+  if (!cap || !(Number(cap) > 0)) {
+    console.error('--max-cost-usd <amount> is required: every run draws on the plan, so the cap is never implied')
+    return 2
+  }
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
+  const out = resolve(arg(argv, '--out', join(import.meta.dir, 'runs', stamp))!)
+  // Runs start inside a worktree, so a relative file in the command ("bun evals/fake-claude.ts") is made absolute.
+  const claude = (arg(argv, '--claude', 'claude')!).split(' ').filter(Boolean).map((a) => (existsSync(a) ? resolve(a) : a))
+  const runs = Number(arg(argv, '--runs', '3'))
+  const jobs = Number(arg(argv, '-j', '1'))
+  const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp() }
+  mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, 'meta.json'), JSON.stringify({ prompts: prompts.length, runs, jobs, claude, model: MODEL, effort: EFFORT,
+    args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString() }, null, 2))
+  console.log(`${prompts.length} prompts x ${runs} runs -> ${out}`)
+  const rows = await replay(prompts, o)
+  if (live.stopping) await live.stopped   // a signal: its worktrees are gone before they are counted
+  const md = summaryMarkdown(rows) + (jobs > 1 ? '\nStart-up times overlap at -j above 1; compare start-up only from -j 1 runs.\n' : '')
+  writeFileSync(join(out, 'summary.md'), md)
+  console.log(`\n${md}`)
+  const repos = prompts.map((p) => p.repo)
+  const left = leftoverWorktrees(repos, worktrees ? [worktrees] : [...new Set(repos.map(worktreeRoot))], o.stamp!)
+  console.log(`worktrees left by this run: ${left.ours.length}${left.ours.length ? `: ${left.ours.join(', ')}` : ''}`)
+  if (left.stale.length) console.log(`other worktrees under the same folders (other or killed invocations; not removed): ${left.stale.join(', ')}`)
+  if (rows.some((r) => r.status === 'limit')) {
+    console.error('stopped: usage limit reached; rows after it were not run (status "limit")')
+    return 3
+  }
+  return 0
+}
+
+if (import.meta.main) {
+  exitCleanlyOnSignals()
+  const code = await main(Bun.argv.slice(2)).catch((e) => { if (!live.stopping) throw e; return 0 })
+  if (live.stopping) await live.stopped   // a signal: exit with its code once the cleanup is done
+  process.exit(live.stopping ? live.stopCode : code)
+}

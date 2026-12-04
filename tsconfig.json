@@ -3,7 +3,9 @@
     "target": "ESNext",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "types": ["bun"],
+    "types": [
+      "bun"
+    ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
@@ -12,5 +14,15 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["bin", "engine", "drivers", "frameworks", "evals", "claude"]
+  "include": [
+    "bin",
+    "engine",
+    "drivers",
+    "frameworks",
+    "evals",
+    "claude"
+  ],
+  "exclude": [
+    "evals/cases"
+  ]
 }

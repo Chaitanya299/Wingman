@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test ./engine ./drivers ./frameworks ./config ./claude ./evals ./bin",
+    "test": "bun test ./engine ./drivers ./frameworks ./config ./claude ./bin ./evals/*.test.ts",
     "build": "bun build --compile bin/wingman.ts --outfile dist/wingman"
   },
   "devDependencies": {
