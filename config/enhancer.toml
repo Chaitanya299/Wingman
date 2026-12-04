@@ -8,11 +8,13 @@
 # prefix = "*"   # same as the prompt-enhancer plugin
 
 [routing]
-# tiers = ["haiku", "sonnet", "opus"]
-# [routing.policy]
-# simple = ""
-# standard = ""
-# hard = ""
+# Read by engine/router (rules in engine/router/README.md).
+# Models the router may propose; keep in step with Claude Code's availableModels if the organisation sets one.
+allowed_models = ["haiku", "sonnet", "opus", "fable"]
+# The tier used when the classifier is unsure. "opus" per plan/08; a team may start from "sonnet".
+default_tier = "opus"
+# Ask before an upward main-session switch that re-reads more than this many tokens. Tune in Phase 3.
+ask_above_tokens = 100000
 
 [prices]
 # per million tokens, USD
