@@ -108,7 +108,7 @@ These are design targets to validate in Stage B.
 | Budget | Our target | Why |
 | --- | --- | --- |
 | Gate and rules | Under 50 ms | They run on every prompt |
-| Classifier or rewrite call | Hard timeout of 2 s, then fall back to the rules result | The developer is waiting |
+| Classifier or rewrite call | Hard timeout of 4 s, then fall back to the rules result | The developer is waiting. 2 s until 5 December 2026: five live Haiku calls through `claude -p` took 2.4 to 3.3 s each, start-up included |
 | Brief size | Usually under 1,200 characters; never over 4,000 | The brief stays in the conversation and is re-sent on every later turn |
 | Review step | One keypress to accept, edit, or send as typed | A rewrite must never feel like a toll gate |
 

@@ -1,0 +1,27 @@
+Task: P1-5 review: the pipeline, plus the classifier's Haiku-type follow-up
+Phase: 1, Stage B wrapper
+Goal: Review the lead's engine/pipeline.ts and the gate-classifier agent's small follow-up that lets it pass in a type a Haiku call chose. Give a verdict for each.
+Read first: docs/sprint4/prompts/lead.md (the P1-5 line), docs/sprint4/plan/05-architecture.md ("One turn, end to end", "Time and size budgets"), docs/sprint4/plan/09-integration.md ("What Stage B reuses", "The installed plugin and Wingman's runs", "The enhancer's own model calls", "Data contracts", "Safety details"), plan/12 "Logging prompt text", verified-flags rows 9 and 11, checklist rows 4.8, 5.5, 6.7, 6.13, 9.3, 9.4, 9.6, 9.8, 12.1. handoffs/P1-1-haiku-type.md for the follow-up.
+Code: engine/pipeline.ts, engine/pipeline.test.ts (new); engine/classifier/index.ts and classifier.test.ts (git diff); it calls engine/gate.ts, engine/rewriter.ts, engine/router/index.ts and drivers/headless.ts, all committed and reviewed.
+You own: nothing. Read-only: change no files.
+
+What the pipeline does, per the lead:
+- loadConfig(): config/enhancer.toml from Wingman's own folder (next to dist/ for the compiled binary), never the target's, through the router's parseConfig().
+- askHaiku(): judge.py's call ported: claude -p --model haiku --effort low --system-prompt <type list> plus the six ISOLATION flags, the prompt on stdin, childEnv(); a hard 2 s timeout (checklist 5.5) that kills the process; any failure or unknown type returns null and the rules decide. The call only names a task type (and a second type); classify() rebuilds every other field for it (decided_by "haiku"), so rules and Haiku give the same shape (6.13).
+- prepare(): never throws. --raw, a control message, a secret or any engine error sends the prompt as typed on the session's model (on a first turn the configured default), checklist 4.8. Otherwise classify (Haiku when needs_model), rewrite, route. An Ask returns the rewriter's questions with the classification; calling again with answers and that classification does not classify or call Haiku again. A delegate route adds one line naming the subagent; a side route adds one line for the second job. The driver gets the router's session_model and session_effort.
+- send(): installs Wingman's agents and skill before the first turn and stops on a conflict; a new_session route or no session id starts without --resume and with totals 0; keeps total_cost_usd, modelUsage and context_tokens (the session model's input + cache read + cache write this turn); the log event gets the per-turn usage (session totals minus the previous turn's, per model); a budget or run error still carries its totals; a timeout or crash logs nothing.
+- writeLog(): ~/.wingman/log/decisions-<day>.jsonl (folder 0700, file 0600), deletes day files older than 30 days; no prompt text with no_text or when the prompt or sent text looks like it holds a secret.
+- Lead's measurement: on the 65 eval prompts the rules return needs_model for 52, pass 5 through (too long), decide 8. So the Haiku call would run on most prompts, not rarely. Not a finding against the code; the developer decides (raise the timeout, tune the rules' thresholds, or measure first).
+
+Lead's rerun: bun run test 347 pass, 0 fail; tsc clean; no fake-claude left; ~/.wingman not created by the tests.
+
+Done when: a verdict for P1-5 and one for the classifier follow-up (pass or needs changes), then findings with file, line and evidence, most serious first. Check in particular:
+1. Safety: every claude -p (the turn and the Haiku call) uses childEnv() and never --bare, never sets EVAL_PROMPT_ENHANCER_MODE, never bypasses permissions; the Haiku call has tools, MCP, slash commands and session persistence off; the prompt never lands in argv; the Haiku process is stopped on timeout. Can a prompt make the Haiku call do anything but name a type?
+2. Secrets and privacy: can prompt text or a secret reach the log, argv or the Haiku call? (The gate stops a secret before classify; check the answers path and the brief.) Is the log ever inside a git work tree?
+3. State: are totals, per-turn usage and context_tokens right across resume, new_session, delegate, a budget stop, a run error, a timeout and a crash? Does a failed first turn leave a usable state?
+4. Checklist 4.8: does any error path throw out of prepare() or send(), or hang? Does the 2 s timeout hold when the Haiku child keeps stdout open?
+5. The delegate and side-job lines: do they say the right thing for every Route the router can return (P1-4's README E1 to E23)? Do they break the rewriter's size or tag rules?
+6. The classifier follow-up: same shape as rules, unknown strings ignored, nothing else changed.
+Run: ~/.bun/bin/bun run test; ~/.bun/bin/bunx tsc --noEmit -p .; pgrep -fl fake-claude afterwards; git diff --stat -- prompt-enhancer tools/judge. You may write throwaway scripts in the session scratchpad. evals/prompts.jsonl is git-ignored prompt text: counts only, never quote it.
+Limits: plan sign-in only, no API key, never --bare, never bypass permissions, never set EVAL_PROMPT_ENHANCER_MODE. Start no claude -p run and make no worktree (the eval agent may be running fake replays; do not run evals/replay.ts). Leave prompt-enhancer/, tools/judge/ and ~/jarvis unchanged. Do not write to ~/.wingman. Do not commit.
+Reply: the two verdicts, findings with evidence, then the commands you ran.

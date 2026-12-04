@@ -20,7 +20,7 @@ Two requirements have no task yet (marked **none**). The lead raises them with t
 | 5.2 | 5 | Each turn is a new `claude -p` that resumes the session, with the rewritten prompt, `--model` and `--effort`; total cost comes from the JSON result | P1-3 | not checked |
 | 5.3 | 5 | Tool approvals: a permission mode and an allow-list are set up front; anything else is denied | P1-3 | not checked |
 | 5.4 | 5 | Gate and rules take under 50 ms | P1-1 | not checked |
-| 5.5 | 5 | A classifier or rewrite model call has a hard 2 s timeout, then falls back to the rules result | P1-5 | not checked |
+| 5.5 | 5 | A classifier or rewrite model call has a hard 4 s timeout (2 s until 5 December 2026), then falls back to the rules result | P1-5 | not checked |
 | 5.6 | 5 | Brief size is usually under 1,200 characters and never over 4,000 | P1-2 | not checked |
 | 5.7 | 5 | Review step: one keypress to accept, edit, or send as typed | P1-6 | not checked |
 | 5.8 | 5 | After each turn the ledger and the decision log are updated | P1-6 (log), P2-1 (ledger) | not checked |
