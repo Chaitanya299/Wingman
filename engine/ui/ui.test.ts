@@ -1,0 +1,319 @@
+// engine/ui/ui.test.ts: the wingman loop driven by scripted keys, against drivers/fake-claude.ts. No model call.
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { classify } from "../classifier/index.ts";
+import { keepModel, loadConfig, mergeJobs, newSession, prepare, type Ready, type SessionState } from "../pipeline.ts";
+import type { DecisionLogEvent, Tier } from "../types.ts";
+import { askScreen, autoLine, jobLines, passLine, reviewScreen } from "./screen.ts";
+import { runOnce, runSession, type IO, type SessionOptions } from "./session.ts";
+
+const config = await loadConfig();
+const root = join(import.meta.dir, "..", "..");
+const fake = [process.execPath, join(root, "drivers", "fake-claude.ts")];
+const env = { PATH: process.env.PATH };
+const dirs: string[] = [];
+const tmp = () => { const d = mkdtempSync(join(tmpdir(), "wingman-ui-")); dirs.push(d); return d; };
+afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
+
+/** Scripted IO: lines and keys are taken in order; running out of lines ends the session. */
+function scripted(lines: string[], keys: string[] = [], edits: string[] = []) {
+  const outs: string[] = [];
+  const io: IO = {
+    line: async () => (lines.length ? lines.shift()! : null),
+    key: async () => keys.shift() ?? "\u0003",
+    out: (t) => outs.push(t),
+    edit: async (t) => edits.shift() ?? t,
+  };
+  /** What the fake claude received, per turn: its answer is JSON {argv, env, prompt}. */
+  const sent = () => outs.filter((o) => o.startsWith('{"argv"')).map((o) => JSON.parse(o) as { argv: string[]; prompt: string });
+  return { io, outs, all: () => outs.join("\n"), sent };
+}
+const opts = (events: DecisionLogEvent[] = [], extra: Partial<SessionOptions> = {}): SessionOptions => ({
+  cwd: tmp(), config, haiku: false, run: { claude: fake, env }, log: (e) => events.push(e), ...extra,
+});
+const model = (argv: string[]) => argv[argv.indexOf("--model") + 1];
+const ready = (p: Awaited<ReturnType<typeof prepare>>): Ready => { if (p.kind !== "ready") throw new Error("expected ready"); return p; };
+const CLEAR = "what calls parseConfig in engine/router/index.ts?";
+
+test("review mode: a question first, then the brief with framework, model and added, sent on Enter", async () => {
+  const s = scripted(["fix the login", "the form returns 500 after submit"], ["\r"]);
+  const events: DecisionLogEvent[] = [];
+  expect(await runSession(s.io, opts(events))).toBe(0);
+  const all = s.all();
+  // The question comes before anything is rewritten or sent.
+  expect(all.indexOf("1. ")).toBeLessThan(all.indexOf("Framework: "));
+  expect(all).toMatch(/Framework: \w+ · Model: \w+ · Added: [^\n]*symptom/);
+  expect(all).toContain("[Enter] send   [e] edit   [o] send original   [a] automatic mode");
+  const [turn] = s.sent();
+  expect(turn!.prompt).toContain("the form returns 500 after submit");
+  expect(turn!.prompt).toContain("<original>fix the login</original>");
+  expect(events).toHaveLength(1);
+  expect(events[0]!.asked_question).toBe(true);
+});
+
+test("review keys: e edits the brief, o sends the original, a switches to automatic mode", async () => {
+  const edit = scripted(["fix the login", "500 after submit"], ["e", "\r"], ["MY EDITED BRIEF"]);
+  await runSession(edit.io, opts());
+  expect(edit.sent()[0]!.prompt).toBe("MY EDITED BRIEF");
+
+  const orig = scripted(["fix the login", "500 after submit"], ["o"]);
+  await runSession(orig.io, opts());
+  expect(orig.sent()[0]!.prompt).toBe("fix the login");
+
+  const auto = scripted(["fix the login", "500 after submit", "fix the signup", "it hangs"], ["a"]);
+  await runSession(auto.io, opts());
+  expect(auto.sent()).toHaveLength(2);
+  expect(auto.all()).toContain("mode: auto");
+  expect(auto.outs.filter((o) => o.includes("[Enter] send"))).toHaveLength(1); // no second review screen
+});
+
+test("automatic mode prints one line; a clear prompt says 'sent as written: already clear'", async () => {
+  const s = scripted(["fix the login", "500 after submit", CLEAR]);
+  await runSession(s.io, opts([], { mode: "auto" }));
+  expect(s.all()).not.toContain("[Enter] send");
+  expect(s.outs.some((o) => /^\w+ · \w+ · added /.test(o))).toBe(true);
+  expect(s.all()).toContain("sent as written: already clear");
+  expect(s.sent()[1]!.prompt).toBe(CLEAR);
+});
+
+test("the * bypass sends the prompt exactly as typed, without the *", async () => {
+  const s = scripted(["*fix the login now, no questions"]);
+  await runSession(s.io, opts());
+  expect(s.all()).toContain("sent as typed (bypass)");
+  expect(s.sent()[0]!.prompt).toBe("fix the login now, no questions");
+});
+
+test("commands: /raw, /set, /new, /help and /quit", async () => {
+  const s = scripted(["/help", "/raw", "fix the login", "/raw", "/set auto", "/new", "/quit", "never read"]);
+  expect(await runSession(s.io, opts())).toBe(0);
+  const all = s.all();
+  expect(all).toContain("/set auto");
+  expect(all).toContain("raw: prompts go as typed");
+  expect(all).toContain("sent as typed (raw)");
+  expect(s.sent()[0]!.prompt).toBe("fix the login"); // raw: no question asked
+  expect(all).toContain("mode: auto");
+  expect(all).toContain("new session");
+});
+
+test("a denied tool call is shown, and r carries on with it allowed", async () => {
+  const s = scripted(["*deny this one"], ["r"]);
+  await runSession(s.io, opts());
+  expect(s.all()).toContain("denied: Bash(rm -rf build)");
+  const [first, second] = s.sent();
+  expect(first!.argv).not.toContain("--allowedTools");
+  expect(second!.prompt).toBe("Carry on: the denied tool calls are now allowed.");
+  expect(second!.argv.slice(second!.argv.indexOf("--allowedTools") + 1)).toContain("Bash(rm -rf build)");
+  expect(second!.argv[second!.argv.indexOf("--resume") + 1]).toBeTruthy();
+});
+
+test("a different file where Wingman's agent goes ends the session without running anything", async () => {
+  const o = opts();
+  mkdirSync(join(o.cwd, ".claude", "agents"), { recursive: true });
+  writeFileSync(join(o.cwd, ".claude", "agents", readdirSync(join(root, "claude", "agents"))[0]!), "mine");
+  const s = scripted(["*hello"]);
+  expect(await runSession(s.io, o)).toBe(1);
+  expect(s.all()).toContain("nothing was run");
+  expect(s.sent()).toHaveLength(0);
+});
+
+test("--no-text: the log event keeps no prompt text", async () => {
+  const events: DecisionLogEvent[] = [];
+  await runSession(scripted(["fix the login", "500 after submit"], ["\r"]).io, opts(events, { no_text: true }));
+  expect(events[0]).toMatchObject({ prompt_text: null, rewritten_text: null });
+});
+
+test("split jobs are numbered with their models, and m merges them into one", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
+  const p = ready(await prepare(CLEAR, s, { config, classified: { ...classify(CLEAR), second_type: "housekeeping" }, haiku: false }));
+  expect(jobLines(p)).toEqual(["1. codebase question: Sonnet", "2. housekeeping: Haiku (after 1)"]);
+  expect(reviewScreen(p, "sonnet")).toContain("[m] merge into one job");
+  expect(autoLine(p, "sonnet")).toContain("job 2 on Haiku");
+  const m = mergeJobs(p);
+  expect(m.decision!.side).toBeNull();
+  expect(m.text).not.toContain("hand the housekeeping part");
+  expect(jobLines(m)).toEqual([]);
+  expect(reviewScreen(m, "sonnet")).not.toContain("[m]");
+});
+
+test("merging a delegate split tells the main session to do the second part", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "opus", effort: "medium", context_tokens: 20000 } satisfies SessionState;
+  const pr = "Write the changelog entry for v2.3 from the git log";
+  const p = ready(await prepare(pr, s, { config, classified: { ...classify(pr), second_type: "writing" }, haiku: false }));
+  expect(p.decision!.route.mode).toBe("delegate");
+  const m = mergeJobs(p);
+  expect(m.text).toContain("Do the writing part yourself.");
+  expect(m.text).not.toContain("When the main job is done");
+});
+
+test("a switch the developer declines stays on the session's model; on a first turn nothing is sent", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 300000 } satisfies SessionState;
+  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
+  // An upward switch for size, not the risk floor.
+  const up = { ...p, model: "opus" as const, decision: { ...p.decision!, ask: true, route: { ...p.decision!.route, mode: "switch" as const, model: "opus" as const, reason: "Switch to Opus: re-reads ~300k tokens" } } };
+  const kept = keepModel(up, s, config)!;
+  expect(kept).toMatchObject({ model: "sonnet", effort: "medium" });
+  expect(kept.decision!.route).toMatchObject({ mode: "stay", model: "sonnet", reason: "the developer kept sonnet" });
+  expect(keepModel(p, newSession(), config)).toBeNull();
+});
+
+test("screens: pass-through lines and the ask screen", async () => {
+  const err = ready(await prepare("Rename getUser to fetchUser in src/api/users.ts; npm test must pass.", newSession(), { config: { ...config, allowed_models: undefined } as unknown as typeof config, haiku: false }));
+  expect(passLine({ ...err, reason: "error", error: "boom" })).toBe("sent as typed: the enhancer failed (boom) on Opus");
+  const a = await prepare("fix the login", newSession(), { config, haiku: false });
+  if (a.kind !== "ask") throw new Error("expected ask");
+  expect(askScreen(a)).toMatch(/^Before the turn, a few facts only you have[^\n]*\n1\. /);
+  expect(askScreen({ ...a, questions: [], interview: true })).toContain("/interview");
+});
+
+test("wingman run: one scripted turn, JSON out; a prompt that needs facts goes as typed", async () => {
+  const r = await runOnce("fix the login", opts());
+  expect(r.code).toBe(0);
+  expect(r.out).toMatchObject({ ok: true, reason: "raw", unanswered: [expect.any(String)] });
+  expect(JSON.parse(String(r.out.answer)).prompt).toBe("fix the login");
+  const ok = await runOnce(CLEAR, opts());
+  expect(ok.out).toMatchObject({ ok: true, reason: "already clear", framework: expect.any(String) });
+});
+
+test("Ctrl-C during a turn cancels it and the loop goes on; Ctrl-C outside a turn leaves", async () => {
+  const child = (lines: string[], hangLine: boolean) => `
+    import { loadConfig } from ${JSON.stringify(join(root, "engine", "pipeline.ts"))};
+    import { runSession } from ${JSON.stringify(join(import.meta.dir, "session.ts"))};
+    const lines = ${JSON.stringify(lines)};
+    const io = {
+      line: async () => (lines.length ? lines.shift() : ${hangLine ? "new Promise(() => {})" : "null"}),
+      key: async () => "\\r", out: (t) => console.log(t), edit: async (t) => t,
+    };
+    console.log("ready");
+    const code = await runSession(io, { cwd: ${JSON.stringify(tmp())}, config: await loadConfig(), haiku: false,
+      run: { claude: ${JSON.stringify(fake)}, env: { PATH: process.env.PATH } }, log: () => {} });
+    console.log("exit " + code);
+    process.exit(code);`;
+  const start = async (src: string) => {
+    const p = Bun.spawn([process.execPath, "-e", src], { stdout: "pipe", stderr: "pipe" });
+    const text = new Response(p.stdout).text();
+    return { p, text };
+  };
+  // A hanging turn: SIGINT cancels it, the loop reads the next line (none) and ends normally.
+  const a = await start(child(["*hang on"], false));
+  await Bun.sleep(1500);
+  a.p.kill("SIGINT");
+  expect(await a.p.exited).toBe(0);
+  const out = await a.text;
+  expect(out).toContain("turn cancelled");
+  expect(out).toContain("exit 0");
+  // Waiting for a prompt with no turn running: SIGINT leaves with 130.
+  const b = await start(child([], true));
+  await Bun.sleep(800);
+  b.p.kill("SIGINT");
+  expect(await b.p.exited).toBe(130);
+}, 20000);
+
+test("a decision log that cannot be written costs no answer: the loop goes on, run still prints its JSON", async () => {
+  const boom = () => { throw new Error("EACCES: permission denied, mkdir '/x/.wingman'"); };
+  const s = scripted(["*hello", "*again"]);
+  expect(await runSession(s.io, opts([], { log: boom }))).toBe(0);
+  expect(s.sent()).toHaveLength(2);
+  expect(s.outs.filter((o) => o.startsWith("decision log not written: EACCES"))).toHaveLength(2);
+  const r = await runOnce("*hello", opts([], { log: boom }));
+  expect(r).toMatchObject({ code: 0, out: { ok: true, log_error: expect.stringContaining("EACCES") } });
+});
+
+test("an editor that does not start leaves the brief unchanged", async () => {
+  const { terminalIO } = await import("./terminal.ts");
+  const saved = { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR };
+  delete process.env.VISUAL;
+  process.env.EDITOR = "/nonexistent/editor";
+  try {
+    expect(await terminalIO().edit("the brief")).toBe("the brief");
+  } finally {
+    if (saved.VISUAL === undefined) delete process.env.VISUAL; else process.env.VISUAL = saved.VISUAL;
+    if (saved.EDITOR === undefined) delete process.env.EDITOR; else process.env.EDITOR = saved.EDITOR;
+  }
+});
+
+test("Ctrl-C at the denial offer leaves with 130; /new drops the tools allowed with r", async () => {
+  const quit = scripted(["*deny this"], ["\u0003"]);
+  expect(await runSession(quit.io, opts())).toBe(130);
+  const s = scripted(["*deny this", "/new", "*hello"], ["r"]);
+  await runSession(s.io, opts());
+  const [, rerun, fresh] = s.sent();
+  expect(rerun!.argv).toContain("--allowedTools");
+  expect(fresh!.argv).not.toContain("--allowedTools");
+  expect(fresh!.argv).not.toContain("--resume");
+});
+
+test("/set model asks for a model for the task; /set model auto undoes it; an unknown one is refused", async () => {
+  const s = scripted(["/set model haiku", CLEAR, "/set model gpt"]);
+  await runSession(s.io, opts([], { mode: "auto" }));
+  expect(model(s.sent()[0]!.argv)).toBe("haiku");
+  expect(s.all()).toContain("model must be auto or one of");
+  const undone = scripted(["/set model haiku", "/set model auto", CLEAR]);
+  await runSession(undone.io, opts([], { mode: "auto" }));
+  expect(model(undone.sent()[0]!.argv)).not.toBe("haiku");
+});
+
+test("a send without a brief still shows a model switch", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
+  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
+  const switched = { ...p, model: "opus" as const, reason: "brief too long" as const, added: [],
+    decision: { ...p.decision!, route: { ...p.decision!.route, reason: "risky change stays on Opus or above" } } };
+  expect(autoLine(switched, "sonnet")).toContain("switch: Sonnet → Opus (risky change stays on Opus or above)");
+});
+
+test("n never keeps risky work below the floor: Opus allowed or not, or after asking for Fable", async () => {
+  const at = (model: Tier) => ({ ...newSession(), session_id: "s1", model, effort: "medium", context_tokens: 300000 }) satisfies SessionState;
+  const only = (...allowed_models: Tier[]) => ({ ...config, allowed_models });
+  const pr = "Write the changelog entry for v2.3 from the git log";
+  const classified = { ...classify(pr), second_type: "security" as const };
+  const cases: [SessionState, typeof config, Tier | null, Tier][] = [
+    [at("sonnet"), config, null, "opus"], // the floor's own switch
+    [at("haiku"), only("haiku", "sonnet"), null, "sonnet"], // no allowed model at Opus or above: Sonnet, asked
+    [at("sonnet"), only("haiku", "sonnet", "fable"), null, "fable"], // Opus is not allowed, and Fable needs your OK
+    [at("sonnet"), config, "fable", "fable"], // a requested Fable, asked for its re-read
+  ];
+  for (const [s, cfg, requested, to] of cases) {
+    const p = ready(await prepare(pr, s, { config: cfg, classified, requested, haiku: false }));
+    expect(p.model).toBe(to);
+    expect(p.decision!.ask).toBe(true);
+    expect(keepModel(p, s, cfg)).toBeNull(); // so n sends nothing
+  }
+});
+
+test("a named model holds for its task: a new task drops it, unless it was named just before", async () => {
+  const s = scripted([
+    "/set model fable", CLEAR, "what else calls parseConfig in engine/router/index.ts?",
+    "what calls writeLog in engine/pipeline.ts?", "/set model fable", "what calls loadConfig in engine/ui/session.ts?",
+  ]);
+  expect(await runSession(s.io, opts([], { mode: "auto" }))).toBe(0);
+  expect(s.sent().map((t) => model(t.argv))).toEqual(["fable", "fable", expect.not.stringMatching("fable"), "fable"]);
+  expect(s.outs.filter((o) => o === "model: picked per turn again (new task)")).toHaveLength(1);
+});
+
+test("SIGTERM leaves at once with 143, through the exit hooks", async () => {
+  const src = `
+    import { loadConfig } from ${JSON.stringify(join(root, "engine", "pipeline.ts"))};
+    import { runSession } from ${JSON.stringify(join(import.meta.dir, "session.ts"))};
+    const io = { line: () => new Promise(() => {}), key: async () => "\\r", out: (t) => console.log(t), edit: async (t) => t };
+    process.on("exit", () => console.log("exit hook ran"));
+    console.log("ready");
+    await runSession(io, { cwd: ${JSON.stringify(tmp())}, config: await loadConfig(), haiku: false, log: () => {} });`;
+  const p = Bun.spawn([process.execPath, "-e", src], { stdout: "pipe", stderr: "ignore" });
+  const text = new Response(p.stdout).text();
+  await Bun.sleep(800);
+  p.kill("SIGTERM");
+  expect(await p.exited).toBe(143);
+  expect(await text).toContain("exit hook ran");
+}, 10000);
+
+test("piped input: lines are read in order and an empty line is Enter", async () => {
+  const src = `
+    import { terminalIO } from ${JSON.stringify(join(import.meta.dir, "terminal.ts"))};
+    const io = terminalIO();
+    const got = [await io.line(""), await io.key(""), await io.line(""), await io.key(""), await io.line("")];
+    console.error(JSON.stringify(got));`;
+  const p = Bun.spawn([process.execPath, "-e", src], { stdin: new Blob(["first\n\nsecond\nr\n"]), stdout: "ignore", stderr: "pipe" });
+  await p.exited;
+  expect(JSON.parse((await new Response(p.stderr).text()).trim())).toEqual(["first", "\r", "second", "r", null]);
+});

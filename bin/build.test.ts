@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
 
-test("the build script's binary prints the fixed line", async () => {
+test("the build script's binary runs bin/wingman.ts", async () => {
   const dir = mkdtempSync(join(tmpdir(), "wingman-"));
   const out = join(dir, "wingman");
   try {
@@ -18,7 +18,8 @@ test("the build script's binary prints the fixed line", async () => {
     expect(args).toContain(out);
     const b = Bun.spawnSync([process.execPath, ...args], { cwd: root });
     expect(b.exitCode).toBe(0);
-    expect(Bun.spawnSync([out]).stdout.toString().trim()).toBe("wingman 0.0.0: not built yet");
+    const { VERSION } = await import("./wingman.ts");
+    expect(Bun.spawnSync([out, "--version"]).stdout.toString().trim()).toBe(`wingman ${VERSION}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -293,6 +293,40 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
   }
 }
 
+/** The review screen's merge key: one job, no side route. The second job stays in the brief for the main session,
+ *  on the main job's model (the side job's was lower, checklist 6.10). */
+export function mergeJobs(p: Ready): Ready {
+  const d = p.decision;
+  if (!d?.side || !p.classified?.second_type) return p;
+  let text = p.text;
+  const added = p.added.filter((a) => a.tag !== "side_job");
+  for (const a of p.added) if (a.tag === "side_job") text = text.replace(`\n\n${a.text}`, "");
+  if (d.route.mode === "delegate") {
+    const line = `Do the ${label(p.classified.second_type)} part yourself.`;
+    text += `\n\n${line}`;
+    added.push({ tag: "delegate", text: line, why: "merged by the developer" });
+  }
+  return { ...p, text, added, decision: { ...d, side: null } };
+}
+
+/** The developer said no to a switch the router asked about (checklist 8.6): stay on the session's model. The logged
+ *  route says so. null when there is no current model to keep (a first turn), or the risk floor or allowed_models
+ *  rule it out: then nothing is sent. */
+export function keepModel(p: Ready, state: SessionState, config: RouterConfig): Ready | null {
+  const d = p.decision;
+  if (!d || !p.classified || !state.model || !state.effort) return null;
+  // Staying is what naming the current model would do (router R4): refused below the risk floor or outside
+  // allowed_models (checklists 8.7, 8.8), and then nothing is sent.
+  const stay = route(
+    { classified: p.classified, session: { model: state.model, new_task: false, context_tokens: state.context_tokens }, requested: state.model },
+    config,
+  );
+  if (stay.route.model !== state.model || stay.ask) return null;
+  const kept = { ...d.route, mode: "stay" as const, model: state.model, effort: state.effort, delegate_to: null,
+    switch_cost_estimate: 0, reason: `the developer kept ${state.model}` };
+  return { ...p, model: state.model, effort: state.effort, decision: { ...d, ask: false, route: kept, session_model: state.model, session_effort: state.effort } };
+}
+
 // ---- send(): one turn through the driver ----
 
 /** Per turn, when the caller gives none. plan/09's example cap. */
