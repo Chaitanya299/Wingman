@@ -102,10 +102,16 @@ export async function askHaiku(prompt: string, o: HaikuOptions = {}): Promise<Pi
   } catch {
     return null;
   }
+  const stop = () => {
+    try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
+  };
+  // Its own group no longer gets the terminal's Ctrl-C, so a wingman that exits mid-call stops it here. ponytail: a
+  // bare Ctrl-C with no SIGINT handler skips 'exit'; the interface's own handler (P1-6) exits through it.
+  process.once("exit", stop);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((done) => {
     timer = setTimeout(() => {
-      try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
+      stop();
       done(null);
     }, o.timeout_ms ?? HAIKU_TIMEOUT_MS);
   });
@@ -118,6 +124,7 @@ export async function askHaiku(prompt: string, o: HaikuOptions = {}): Promise<Pi
     return await Promise.race([work, late]);
   } finally {
     clearTimeout(timer);
+    process.off("exit", stop);
   }
 }
 
@@ -177,8 +184,9 @@ export interface Ready {
   text: string;
   /** Sent as typed (control message, secret, --raw, or an engine error). */
   pass_through: boolean;
-  /** Why: the gate's pass reason, "raw", "error", "already clear" or "brief". */
-  reason: PassReason | "raw" | "error" | "already clear" | "brief";
+  /** Why: the gate's pass reason, "raw", "error", "already clear", "brief", or "brief too long" (over the rewriter's
+   *  4,000-character cap even after dropping the scout summary and pointers: the prompt and answers go as typed). */
+  reason: PassReason | "raw" | "error" | "already clear" | "brief" | "brief too long";
   /** The engine error that made this a pass-through, shown in one line (checklist 4.8). */
   error?: string;
   /** The prompt or the text sent looks like it holds a secret: send with a warning, log no text. */
@@ -270,7 +278,7 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       add("side_job", `${when} the ${label(c.second_type)} part to the ${s.delegate_to} subagent.`, s.reason);
     }
     return {
-      kind: "ready", prompt, text, pass_through: false, reason: rw.kind === "send" ? "already clear" : "brief",
+      kind: "ready", prompt, text, pass_through: false, reason: rw.kind === "brief" ? "brief" : rw.reason.startsWith("size:") ? "brief too long" : "already clear",
       secret: hasSecret(prompt) || hasSecret(text), classified: c, decision, added,
       dropped: rw.kind === "brief" ? rw.dropped : [], model: decision.session_model, effort: decision.session_effort,
       asked: answers !== undefined, latency_ms: ms(),
@@ -340,7 +348,8 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
     if (e.type !== "assistant" || e.parent_tool_use_id) return; // a subagent's request has a parent_tool_use_id
     const u = (e.message as { usage?: Record<string, unknown> } | undefined)?.usage;
     const n = (k: string) => (typeof u?.[k] === "number" ? (u[k] as number) : 0);
-    if (u) lastContext = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    const sum = n("input_tokens") + n("cache_read_input_tokens") + n("cache_creation_input_tokens");
+    if (sum > 0) lastContext = sum; // a zero-usage (synthetic) event keeps the figure an earlier request gave
   };
   // A new session starts from nothing: no --resume, no earlier totals to subtract.
   const fresh = p.decision?.route.mode === "new_session" || state.session_id === null;

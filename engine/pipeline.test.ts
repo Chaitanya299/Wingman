@@ -120,10 +120,30 @@ test("the Haiku call carries a budget cap, and its timeout stops the whole proce
   expect(() => process.kill(Number(readFileSync(join(d, "pid"), "utf8")), 0)).toThrow();
 });
 
+test("a wingman that exits mid-call stops the Haiku call's group", async () => {
+  const d = tmp();
+  const script = `import { askHaiku } from ${JSON.stringify(join(import.meta.dir, "pipeline.ts"))};
+    askHaiku("x", { claude: ["sh", "-c", 'cat >/dev/null; echo $$ > "$D/pid"; sleep 32', "fake"], env: { PATH: process.env.PATH, D: process.env.D }, timeout_ms: 20000 });
+    setTimeout(() => process.exit(0), 400);`;
+  const parent = Bun.spawn([process.execPath, "-e", script], { env: { ...env, D: d }, stdout: "ignore", stderr: "ignore" });
+  await parent.exited;
+  await Bun.sleep(100);
+  expect(() => process.kill(Number(readFileSync(join(d, "pid"), "utf8")), 0)).toThrow();
+});
+
 test("parsePick takes the first JSON object and drops a second type equal to the first", () => {
   expect(parsePick('Sure: {"task_type":"tests","second_type":"tests"}')).toEqual({ task_type: "tests", second_type: null });
   expect(parsePick('{"task_type":"feature","second_type":"housekeeping"}')).toEqual({ task_type: "feature", second_type: "housekeeping" });
   expect(parsePick('{"task_type":"feature","second_type":"bogus"}')).toEqual({ task_type: "feature", second_type: null });
+});
+
+test("answers too long for a brief go as typed with the answers, and say why", async () => {
+  const a = await prepare("fix the login", newSession(), { config, haiku: false });
+  if (a.kind !== "ask") throw new Error("expected ask");
+  const answers = Object.fromEntries(a.questions.map((q) => [q.slot, "the form returns 500 after submit. ".repeat(130)]));
+  const p = ready(await prepare("fix the login", newSession(), { config, answers, classified: a.classified, haiku: false }));
+  expect(p).toMatchObject({ reason: "brief too long", pass_through: false, asked: true });
+  expect(p.text.startsWith("fix the login\n")).toBe(true);
 });
 
 test("an engine error sends the prompt as typed on the current model and says why", async () => {
@@ -185,6 +205,7 @@ test("send: context_tokens is the last main-session request, not the whole run",
     ev({ type: "system", subtype: "init", session_id: "s9" }),
     ev({ type: "assistant", parent_tool_use_id: null, message: { usage: usage(5, 1000, 200) } }),
     ev({ type: "assistant", parent_tool_use_id: null, message: { usage: usage(7, 1200, 300) } }),
+    ev({ type: "assistant", parent_tool_use_id: null, message: { usage: usage(0, 0, 0) } }), // synthetic: keeps the last figure
     ev({ type: "assistant", parent_tool_use_id: "toolu_1", message: { usage: usage(1, 90000, 9000) } }), // a subagent's
     ev({ type: "result", subtype: "success", is_error: false, session_id: "s9", result: "done", total_cost_usd: 0.01,
       modelUsage: { "claude-opus-fake": { inputTokens: 12, outputTokens: 18, cacheReadInputTokens: 2200, cacheCreationInputTokens: 500,
@@ -195,7 +216,7 @@ test("send: context_tokens is the last main-session request, not the whole run",
   const r = await send(p, newSession(), { cwd: tmp(), run: { claude: ["sh", "-c", 'cat >/dev/null; printf "%s\\n" "$EVENTS"', "fake"], env: { ...env, EVENTS: lines }, onEvent: (e) => seen.push(e) } });
   if (r.kind !== "turn" || !r.outcome.ok) throw new Error("turn failed");
   expect(r.state.context_tokens).toBe(7 + 1200 + 300);
-  expect(seen).toHaveLength(5); // the caller's onEvent still gets every event
+  expect(seen).toHaveLength(6); // the caller's onEvent still gets every event
 });
 
 test("send: --no-text also leaves the prompt's file names and backticked spans out of the log", async () => {
