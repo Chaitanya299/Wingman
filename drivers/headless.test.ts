@@ -296,6 +296,26 @@ test("a malformed request (say, from config) returns a failure instead of throwi
   }
 });
 
+test("deny rules: --disallowedTools before the allow-list, one element per rule; an empty or missing list adds no flag", async () => {
+  const after = async (over: Partial<TurnRequest>) => {
+    const { argv } = seenBy(turnOf(await run(req(over))));
+    return argv.slice(argv.indexOf("--verbose") + 1); // the permission lists come last
+  };
+  const diff = "Bash(rtk git diff * --output*)", log = "Bash(rtk git log * --output*)";
+  expect(await after({ disallowed_tools: [diff, log], allowed_tools: [] })).toEqual(["--disallowedTools", diff, log]);
+  expect(await after({ disallowed_tools: [diff, log] }))
+    .toEqual(["--disallowedTools", diff, log, "--allowedTools", "Bash(npm test *)", "Edit"]);
+  expect(await after({ disallowed_tools: [] })).toEqual(["--allowedTools", "Bash(npm test *)", "Edit"]);
+  expect(await after({})).toEqual(["--allowedTools", "Bash(npm test *)", "Edit"]);
+});
+
+test("a deny list that is not an array of plain rules is refused, and starts no process", async () => {
+  for (const disallowed_tools of ["Bash(rm *)", [1], [""], ["  "], ["--dangerously-skip-permissions"], null]) {
+    const o = await run({ ...req(), disallowed_tools } as unknown as TurnRequest, { claude: ["/nonexistent/claude"] });
+    expect(!o.ok && o.error.kind === "process" && o.error.stderr).toStartWith("wingman refused the turn: bad deny list ");
+  }
+});
+
 // ---- step 7: Wingman's agents and skills in the target project ----
 
 const claudeDir = join(import.meta.dir, "..", "claude");

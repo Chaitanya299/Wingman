@@ -52,13 +52,15 @@ function refusal(r: TurnRequest): string | null {
   if (r.session_id !== null && (typeof r.session_id !== "string" || !/^[A-Za-z0-9][\w-]*$/.test(r.session_id))) {
     return `session id ${JSON.stringify(r.session_id)}`;
   }
-  const tools: unknown = r.allowed_tools;
-  if (!Array.isArray(tools) || tools.some((t) => typeof t !== "string" || !t.trim() || t.startsWith("-"))) {
-    return `allow-list ${JSON.stringify(tools)}`;
-  }
+  if (badRules(r.allowed_tools)) return `allow-list ${JSON.stringify(r.allowed_tools)}`;
+  if (r.disallowed_tools !== undefined && badRules(r.disallowed_tools)) return `deny list ${JSON.stringify(r.disallowed_tools)}`;
   if (!(Number.isFinite(r.max_budget_usd) && r.max_budget_usd > 0)) return `budget ${r.max_budget_usd}`;
   return null;
 }
+
+/** A permission-rule list that is not an array of non-empty strings, or has one that would parse as a flag. */
+const badRules = (rules: unknown) =>
+  !Array.isArray(rules) || rules.some((t) => typeof t !== "string" || !t.trim() || t.startsWith("-"));
 
 /** The run's arguments. The prompt is not among them: it goes on stdin, as judge.py sends it, so `ps` never shows it. */
 export function claudeArgs(r: TurnRequest): string[] {
@@ -70,7 +72,9 @@ export function claudeArgs(r: TurnRequest): string[] {
     "--permission-mode", r.permission_mode,
     "--max-budget-usd", String(r.max_budget_usd),
     "--output-format", "stream-json", "--verbose", // first event gives start-up time; the last is the json result
-    ...(r.allowed_tools.length ? ["--allowedTools", ...r.allowed_tools] : []), // last: it takes a list
+    // Both take every argument after them, up to the next flag: keep them apart, the allow-list last.
+    ...(r.disallowed_tools?.length ? ["--disallowedTools", ...r.disallowed_tools] : []),
+    ...(r.allowed_tools.length ? ["--allowedTools", ...r.allowed_tools] : []),
   ];
 }
 

@@ -88,6 +88,8 @@ export interface TurnRequest {
   permission_mode: PermissionMode;
   /** `--allowedTools` entries, e.g. `Bash(npm test *)`. */
   allowed_tools: string[];
+  /** `--disallowedTools` entries, e.g. `Bash(rtk git diff * --output*)`; a deny rule wins over an allow rule. Missing means none. */
+  disallowed_tools?: string[];
   max_budget_usd: number;
 }
 
