@@ -32,7 +32,7 @@
     "diagnose", "reproduce", "inline", "rewrite", "reduce", "increase", "allow", "enable", "disable", "drop", "use",
     "switch", "commit", "draft", "outline", "sort", "revert", "restore", "patch", "harden", "sanitize", "validate",
     "parse", "export", "trace", "estimate", "prioriti[sz]e", "scaffold", "integrate", "connect", "send", "center",
-    "align", "stabili[sz]e"
+    "align", "stabili[sz]e", "rollback"
   ],
   "lead_ins": [
     "please", "pls", "can you", "could you", "would you", "will you", "i want you to", "i want to", "i need you to",

@@ -1,7 +1,8 @@
 // engine/classifier/classifier.test.ts: the lead's five examples, two prompts per task type, and each axis rule.
 import { expect, test } from "bun:test";
 import type { ClassifierResult, TaskType } from "../types.ts";
-import { classify, RULES } from "./index.ts";
+import { controlMessage } from "../gate.ts";
+import { classify, opensWithJob, RULES } from "./index.ts";
 
 // ---- The examples in the gate-classifier prompt ----
 
@@ -273,10 +274,124 @@ test("rule 4: scout_first for whole_repo, docs_lookup for outside_docs", () => {
   expect(classify("add a Stripe webhook handler for invoice.paid events").modifiers).toContain("docs_lookup");
 });
 
-test("a failed one-action check adds 'action' to missing", () => {
-  expect(classify("migrate utils.py to TypeScript and write a commit message").missing).toContain("action");
-  expect(classify("the checkout page is slow sometimes, no idea why").missing).toContain("action");
+test("no clear action adds 'action' to missing; one action does not", () => {
+  expect(classify("the checkout page is slow sometimes, no idea why").missing).toContain("action"); // no verb, not a question
   expect(classify("fix the login").missing).not.toContain("action");
+});
+
+// The developer's decision (5 December 2026, "Ask only if unclear"): two clear actions go straight to a brief as a
+// main job plus a second job, so "action" is not missing; none, or three or more, still are.
+test("two action clauses: no 'action' in missing, with a second type found", () => {
+  const r = classify("migrate utils.py to TypeScript and write a commit message");
+  expect(r.second_type).toBe("housekeeping");
+  expect(r.missing).not.toContain("action");
+});
+
+test("two action clauses: no 'action' in missing, with no second type found", () => {
+  const r = classify("make the sidebar collapse on mobile and fix the header padding in Header.tsx"); // both ui_change
+  expect(r.second_type).toBeNull();
+  expect(r.missing).not.toContain("action");
+});
+
+// A file or path named like a verb is not an action clause; a verb ending a sentence still is.
+test("a file named like a verb is not an action clause", () => {
+  expect(classify("deploy.sh fails on the npm ci step, fix it").second_type).toBeNull(); // one clause: "fix it"
+  // every other check passes, so 5 means one action clause (two would score 4)
+  expect(classify("deploy.sh fails on the npm ci step, fix it, only that file, npm test must pass").clarity_score).toBe(5);
+  // next to a real verb, test.ts / run.py / build/x are not a second clause: two jobs would fail the one-action point
+  for (const p of [
+    "fix the TypeError in src/cart.ts:42, test.ts covers it, only that function, npm test must pass",
+    "rename getUser in api/users.ts, run.py calls it, only that function, npm test must pass",
+    "rename getUser in api/users.ts, build/x.ts imports it, only that function, npm test must pass",
+  ]) {
+    expect(classify(p).clarity_score).toBe(5);
+  }
+  expect(opensWithJob("deploy.sh is broken")).toBe(false);
+  expect(opensWithJob("test/fixtures are stale")).toBe(false);
+});
+
+// Review round 2 of the two-actions follow-up. 1a: a slash stops a verb only when the next segment is not an action
+// verb. 1b: a hyphenated file named like a verb is not an action clause either.
+test("1a: verbs joined by a slash still count as one action clause", () => {
+  expect(classify("deploy/rollback the payments service")).toMatchObject({ clarity_score: 2 });
+  expect(classify("deploy/rollback the payments service").missing).not.toContain("action");
+  for (const p of ["fix/refactor the parser in src/parse.ts", "add/remove the dark-mode toggle in Settings.tsx"]) {
+    expect(classify(p)).toMatchObject({ clarity_score: 3, gate: "light_rewrite" });
+    expect(classify(p).missing).not.toContain("action");
+  }
+  expect(opensWithJob("deploy/rollback it")).toBe(true);
+  expect(opensWithJob("add/remove the toggle")).toBe(true);
+  expect(controlMessage("no, add/remove the toggle")).toBeNull(); // a new task, classified
+});
+
+test("1a: a slash path named like a verb is still not an action clause", () => {
+  expect(opensWithJob("test/fixtures are stale")).toBe(false);
+  expect(opensWithJob("build/x.ts is stale")).toBe(false);
+  expect(opensWithJob("deploy/ scripts are stale")).toBe(false);
+  expect(opensWithJob("test/run.py is stale")).toBe(false); // the next segment is a file, not the verb "run"
+});
+
+// Round 3: a chain of three or more slash-joined verbs counts like a pair; paths that merely start with verbs do not.
+test("1a: a chain of slash-joined verbs counts as one action clause", () => {
+  const add = classify("add/remove/rename the columns in table.ts");
+  expect(add).toMatchObject({ clarity_score: 3, gate: "light_rewrite" });
+  expect(add.missing).not.toContain("action");
+  for (const p of ["deploy/rollback/restore the payments service", "build/test/deploy the app"]) {
+    expect(classify(p).clarity_score).toBe(2);
+    expect(classify(p).missing).not.toContain("action");
+  }
+  expect(opensWithJob("add/remove/rename it")).toBe(true);
+  expect(opensWithJob("deploy/rollback it")).toBe(true);
+  expect(opensWithJob("fix it")).toBe(true);
+  expect(controlMessage("no, add/remove/rename it")).toBeNull();
+});
+
+test("1a: paths and files that start with verbs stay out, chains included", () => {
+  for (const p of [
+    "build/test/x.ts", "fix/test-utils.ts", "build/x.ts", "test/fixtures", "deploy/ scripts", "test-utils.ts",
+    "deploy/rollback.sh", "test/build/run.py",
+  ]) {
+    expect(opensWithJob(`${p} is stale`)).toBe(false);
+  }
+});
+
+test("1a: a long slash chain is still fast", () => {
+  const chain = "add" + "/remove".repeat(100_000);
+  const t0 = performance.now();
+  expect(opensWithJob(`${chain} it`)).toBe(true);
+  expect(opensWithJob(`${chain}.ts is stale`)).toBe(false);
+  // ponytail: 500 links, since classify() itself grows with the square of the length (older than the job regex);
+  // the two opensWithJob lines above are what would catch a regex blow-up.
+  expect(classify(`${"add" + "/remove".repeat(500)} the columns in table.ts`).missing).not.toContain("action");
+  expect(performance.now() - t0).toBeLessThan(1000);
+});
+
+test("1b: a hyphenated file named like a verb is not an action clause", () => {
+  expect(opensWithJob("test-utils.ts is stale")).toBe(false);
+  expect(opensWithJob("set-up the CI")).toBe(true); // a hyphen with no file extension is still a verb
+  for (const p of ["test-utils.ts is broken, fix it", "deploy-prod.sh fails on npm ci, fix it"]) {
+    expect(classify(p).second_type).toBeNull();
+    // every other check passes, so 5 means one action clause (two would score 4)
+    expect(classify(`${p}, only that file, npm test must pass`).clarity_score).toBe(5);
+  }
+});
+
+test("a verb ending a sentence still counts as an action clause", () => {
+  const one = "fix the TypeError in src/cart.ts:42, only that function, npm test must pass";
+  expect(classify(one).clarity_score).toBe(5);
+  expect(classify(`${one}. Then deploy.`).clarity_score).toBe(4); // two clauses: fix, deploy
+  expect(opensWithJob("deploy.")).toBe(true);
+  expect(opensWithJob("fix it.")).toBe(true);
+});
+
+test("three action clauses still miss 'action'", () => {
+  expect(classify("rename getUser in api/users.ts, add a test for it and update the README").missing).toContain("action");
+});
+
+test("two action clauses still lose the one-action clarity point", () => {
+  const r = classify("rename getUser in api/users.ts and add a test for it, only that function, npm test must pass");
+  expect(r).toMatchObject({ clarity_score: 4, ambiguity: "partly_clear" });
+  expect(r.missing).not.toContain("action");
 });
 
 test("vague but nothing missing: no question (finding 5)", () => {

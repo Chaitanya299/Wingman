@@ -85,10 +85,17 @@ type TypeEntry = (typeof TYPES)[number];
 const DOMAINS = entries(RULES.domains).map(([d, m]) => ({ d: d as R["domain"], sig: points(m) }));
 
 const LEAD = `(?:\\s*(?:${RULES.lead_ins.join("|")})(?!\\w))*`;
+// The end of a verb: not a longer word, and not a file or path named like a verb (deploy.sh, test-utils.ts, build/x,
+// build/test/x.ts, deploy/). A verb that ends a sentence ("Then deploy.") or starts a slash chain of listed verbs that
+// itself ends like a verb (deploy/rollback, add/remove/rename) still counts. A shorter part of a chain is always
+// followed by "/" and a letter, which the inner check rejects, so backtracking cannot let a path in; time stays linear.
+const VERBS = RULES.verbs.join("|");
+const FILE_AFTER = `\\.\\w|-[\\w-]*\\.\\w`; // .sh, -utils.ts
+const VERB_END = `(?![\\w']|${FILE_AFTER}|\\/(?!(?:${VERBS})(?:\\/(?:${VERBS}))*(?![\\w']|${FILE_AFTER}|\\/\\w)))`;
 // A job starts a clause (prompt start, a comma or full stop, "and", "then") with an action verb.
-const JOB_RE = new RegExp(`(?:^|[,;\\n]|[.!?:](?=\\s)|\\s(?:and|then|also|plus)(?=\\s))${LEAD}\\s*(?:${RULES.verbs.join("|")})(?![\\w'])`, "gi");
+const JOB_RE = new RegExp(`(?:^|[,;\\n]|[.!?:](?=\\s)|\\s(?:and|then|also|plus)(?=\\s))${LEAD}\\s*(?:${VERBS})${VERB_END}`, "gi");
 const QUESTION_RE = new RegExp(`^${LEAD}\\s*(?:${RULES.question_openers.join("|")})(?![\\w'])`, "i");
-const OPENS_WITH_JOB = new RegExp(`^${LEAD}\\s*(?:${RULES.verbs.join("|")})(?![\\w'])`, "i");
+const OPENS_WITH_JOB = new RegExp(`^${LEAD}\\s*(?:${VERBS})${VERB_END}`, "i");
 const JOINER = /^[,;\n.!?:]?\s*(?:(?:and|then|also|plus)\s)?/i;
 const CLAUSE_END = /[,;\n]|[.!?:](?=\s|$)|\s(?:and|then|also|plus)\s/i;
 
@@ -174,6 +181,9 @@ export function classify(prompt: string, ctx: SessionContext = {}): ClassifierRe
     .filter((s, i) => i === 0 || !DONE.test(text.slice(s).replace(JOINER, "").split(CLAUSE_END)[0] ?? ""));
   const question = starts.length === 0 && (QUESTION_RE.test(text) || text.endsWith("?"));
   const one_action = starts.length === 1 || question;
+  // "Ask only if unclear" (developer, 5 December 2026): two clear actions are a main job plus a second job, so the
+  // action is not missing. The clarity test still scores only one action as clear.
+  const clear_action = one_action || starts.length === 2;
   // Type scores leave out the done-check words of later clauses, so "test suite must pass" does not vote for tests,
   // while the clause's own action ("rename X so npm test passes") still does.
   let ranked = rank(
@@ -210,7 +220,7 @@ export function classify(prompt: string, ctx: SessionContext = {}): ClassifierRe
   const answers = output_kind === "answer";
   const hasFact = (f: MissingFact): boolean =>
     f === "action"
-      ? one_action
+      ? clear_action
       : f === "target"
         ? named
         : f === "done_check"
@@ -218,7 +228,7 @@ export function classify(prompt: string, ctx: SessionContext = {}): ClassifierRe
           : f === "scope"
             ? scoped || answers
             : (FACTS[f]?.test(text) ?? false);
-  const missing = uniq<MissingFact>([...(one_action ? [] : (["action"] as const)), ...t.needs.filter((f) => !hasFact(f))]);
+  const missing = uniq<MissingFact>([...(clear_action ? [] : (["action"] as const)), ...t.needs.filter((f) => !hasFact(f))]);
 
   // The clarity test, one point each. ponytail: "fix X" with no symptom counts as vague, which is what makes
   // plan/06's "fix the login" score 1; widen to other types if the evaluation set says so.
