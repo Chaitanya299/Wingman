@@ -1,6 +1,7 @@
 // bin/wingman.test.ts: the command line. No model call: only parsing, and main() paths that exit before a turn.
 import { expect, test } from "bun:test";
-import { main, parseArgs, type Args } from "./wingman.ts";
+import { loadConfig } from "../engine/pipeline.ts";
+import { DENIED_TOOLS, main, parseArgs, READ_ONLY_TOOLS, sessionOptions, type Args } from "./wingman.ts";
 
 const ok = (argv: string[]): Args => {
   const a = parseArgs(argv);
@@ -43,4 +44,20 @@ test("main: --version, --help, doctor and bad input exit before any turn", async
   expect(await main(["doctor"])).toBe(2);
   expect(await main(["--cwd", "/tmp", "run"])).toBe(2);
   expect(await main(["--max-budget-usd", "Infinity", "run", "x"])).toBe(2);
+});
+
+test("every turn pre-approves rtk's read-only commands and nothing that writes, pushes or runs code", async () => {
+  const o = sessionOptions(ok(["run", "x"]), await loadConfig());
+  expect(o.allowed_tools).toEqual(READ_ONLY_TOOLS);
+  // git diff, log and show write a file with --output: denied, for every form the allow rules reach.
+  expect(o.disallowed_tools).toEqual(DENIED_TOOLS);
+  for (const c of ["git diff", "git log", "git show"]) {
+    expect(DENIED_TOOLS).toContain(`Bash(rtk ${c} --output*)`);
+    expect(DENIED_TOOLS).toContain(`Bash(rtk ${c} *--output*)`);
+  }
+  expect(READ_ONLY_TOOLS).toContain("Bash(rtk git diff *)");
+  expect(READ_ONLY_TOOLS).toContain("Bash(rtk ls)");
+  for (const r of READ_ONLY_TOOLS) {
+    expect(r).toMatch(/^Bash\(rtk (ls|read|grep|diff|git (status|diff|log|show))( \*)?\)$/);
+  }
 });

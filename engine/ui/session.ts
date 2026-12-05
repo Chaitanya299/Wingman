@@ -31,6 +31,8 @@ export interface SessionOptions {
   haiku?: HaikuOptions | false;
   permission_mode?: PermissionMode;
   allowed_tools?: string[];
+  /** Deny rules for every turn; r never lifts them (a deny rule wins over an allow rule). */
+  disallowed_tools?: string[];
   max_budget_usd?: number;
   run?: Omit<RunOptions, "cwd" | "previous_total_usd">;
   /** Where each turn's event goes. Default: the decision log under ~/.wingman/log. */
@@ -78,7 +80,8 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
     turning = true;
     cancelled = false;
     const r = await send(p, state, {
-      cwd: o.cwd, permission_mode: o.permission_mode, allowed_tools: allowed, max_budget_usd: o.max_budget_usd,
+      cwd: o.cwd, permission_mode: o.permission_mode, allowed_tools: allowed, disallowed_tools: o.disallowed_tools,
+      max_budget_usd: o.max_budget_usd,
       no_text: o.no_text, run: o.run,
     }).finally(() => { turning = false; });
     if (r.kind === "install_conflict") {
@@ -213,7 +216,8 @@ export async function runOnce(prompt: string, o: SessionOptions): Promise<{ code
   if (p.kind === "ask") return { code: 1, out: { ok: false, error: "the prompt could not be prepared" } };
   if (p.decision?.ask) return { code: 2, out: { ok: false, error: `needs confirmation: ${p.decision.route.reason}` } };
   const r = await send(p, state, {
-    cwd: o.cwd, permission_mode: o.permission_mode, allowed_tools: o.allowed_tools, max_budget_usd: o.max_budget_usd,
+    cwd: o.cwd, permission_mode: o.permission_mode, allowed_tools: o.allowed_tools, disallowed_tools: o.disallowed_tools,
+    max_budget_usd: o.max_budget_usd,
     no_text: o.no_text, run: o.run,
   });
   if (r.kind === "install_conflict") return { code: 1, out: { ok: false, error: "install_conflict", conflicts: r.conflicts } };

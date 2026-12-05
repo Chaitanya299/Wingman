@@ -337,6 +337,8 @@ export interface SendOptions {
   cwd: string;
   permission_mode?: PermissionMode;
   allowed_tools?: string[];
+  /** Deny rules; a deny rule wins over an allow rule. */
+  disallowed_tools?: string[];
   max_budget_usd?: number;
   /** --no-text: the log keeps no prompt text. */
   no_text?: boolean;
@@ -401,6 +403,7 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
       effort: p.effort,
       permission_mode: opts.permission_mode ?? "acceptEdits",
       allowed_tools: opts.allowed_tools ?? [],
+      disallowed_tools: opts.disallowed_tools ?? [],
       max_budget_usd: opts.max_budget_usd ?? DEFAULT_BUDGET_USD,
     },
     { ...opts.run, onEvent, cwd: opts.cwd, previous_total_usd: before.total },

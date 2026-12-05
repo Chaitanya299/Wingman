@@ -317,3 +317,13 @@ test("piped input: lines are read in order and an empty line is Enter", async ()
   await p.exited;
   expect(JSON.parse((await new Response(p.stderr).text()).trim())).toEqual(["first", "\r", "second", "r", null]);
 });
+
+test("deny rules go with every turn, after the allow-list's rules", async () => {
+  const deny = ["Bash(rtk git log *--output*)"];
+  const s = scripted([CLEAR]);
+  await runSession(s.io, opts([], { mode: "auto", allowed_tools: ["Bash(rtk ls *)"], disallowed_tools: deny }));
+  const argv = s.sent()[0]!.argv;
+  const at = argv.indexOf("--disallowedTools");
+  expect(argv.slice(at + 1, at + 2)).toEqual(deny);
+  expect(argv.indexOf("--allowedTools")).toBeGreaterThan(at);
+});

@@ -19,6 +19,18 @@ Options: --cwd <dir> (default: here)  --max-budget-usd <n> per turn (default ${D
 Start a prompt with * to send it exactly as typed.`;
 
 const MODES: PermissionMode[] = ["default", "acceptEdits", "plan", "auto", "dontAsk"];
+
+/** Pre-approved on every turn (plan/09: "a short allow-list up front"). Claude Code already runs ls, cat, grep, diff
+ *  and read-only git without asking, but not rtk's forms of them, which the developer's CLAUDE.md has Claude use.
+ *  Read-only only (the developer, 5 December 2026): a test run still goes through the denial offer. */
+export const READ_ONLY_TOOLS = ["ls", "read", "grep", "diff", "git status", "git diff", "git log", "git show"]
+  .flatMap((c) => [`Bash(rtk ${c})`, `Bash(rtk ${c} *)`]);
+
+/** Denied on every turn: `git diff|log|show --output=<file>` writes a file anywhere, with text Claude can choose
+ *  (P1-6 allow-list review). Claude Code's own read-only check stops it for plain git; these stop rtk's forms, which
+ *  READ_ONLY_TOOLS would otherwise approve. A deny rule wins over an allow rule, so r cannot lift them. */
+export const DENIED_TOOLS = ["git diff", "git log", "git show"]
+  .flatMap((c) => [`Bash(rtk ${c} --output*)`, `Bash(rtk ${c} *--output*)`]);
 const VALUE_OPTS = new Set(["--cwd", "--max-budget-usd", "--permission-mode"]);
 const FLAGS = new Set(["--review", "--auto", "--raw", "--no-text", "--version", "--help", "-h"]);
 const COMMANDS = ["new", "run", "doctor", "eval"] as const;
@@ -66,6 +78,14 @@ export function parseArgs(argv: string[]): Args | { error: string } {
   return { cmd, prompt: cmd === "run" ? pos[1] : undefined, rest: [], flags, cwd: values["--cwd"], budget, permission_mode: pm };
 }
 
+export function sessionOptions(a: Args, config: SessionOptions["config"]): SessionOptions {
+  return {
+    cwd: resolve(a.cwd ?? process.cwd()), config, mode: a.flags.has("--auto") ? "auto" : "review",
+    raw: a.flags.has("--raw"), no_text: a.flags.has("--no-text"), permission_mode: a.permission_mode, max_budget_usd: a.budget,
+    allowed_tools: READ_ONLY_TOOLS, disallowed_tools: DENIED_TOOLS,
+  };
+}
+
 /** Exit code. */
 export async function main(argv: string[]): Promise<number> {
   const a = parseArgs(argv);
@@ -91,10 +111,7 @@ export async function main(argv: string[]): Promise<number> {
     console.error(`wingman: config/enhancer.toml: ${e instanceof Error ? e.message : String(e)}`);
     return 2;
   }
-  const o: SessionOptions = {
-    cwd: resolve(a.cwd ?? process.cwd()), config, mode: a.flags.has("--auto") ? "auto" : "review",
-    raw: a.flags.has("--raw"), no_text: a.flags.has("--no-text"), permission_mode: a.permission_mode, max_budget_usd: a.budget,
-  };
+  const o = sessionOptions(a, config);
   if (a.cmd === "run") {
     const r = await runOnce(a.prompt!, o);
     console.log(JSON.stringify(r.out));
