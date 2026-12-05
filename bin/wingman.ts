@@ -28,9 +28,13 @@ export const READ_ONLY_TOOLS = ["ls", "read", "grep", "diff", "git status", "git
 
 /** Denied on every turn: `git diff|log|show --output=<file>` writes a file anywhere, with text Claude can choose
  *  (P1-6 allow-list review). Claude Code's own read-only check stops it for plain git; these stop rtk's forms, which
- *  READ_ONLY_TOOLS would otherwise approve. A deny rule wins over an allow rule, so r cannot lift them. */
-export const DENIED_TOOLS = ["git diff", "git log", "git show"]
-  .flatMap((c) => [`Bash(rtk ${c} --output*)`, `Bash(rtk ${c} *--output*)`]);
+ *  READ_ONLY_TOOLS would otherwise approve. A deny rule wins over an allow rule, so r cannot lift them.
+ *  Monitor, named alone, is removed from Claude's tools: a watch keeps the run going after the turn's result, and the
+ *  driver never reads past it (P1-3 background review; the driver turns off background tasks, cron and workflows). */
+export const DENIED_TOOLS = [
+  ...["git diff", "git log", "git show"].flatMap((c) => [`Bash(rtk ${c} --output*)`, `Bash(rtk ${c} *--output*)`]),
+  "Monitor",
+];
 const VALUE_OPTS = new Set(["--cwd", "--max-budget-usd", "--permission-mode"]);
 const FLAGS = new Set(["--review", "--auto", "--raw", "--no-text", "--version", "--help", "-h"]);
 const COMMANDS = ["new", "run", "doctor", "eval"] as const;

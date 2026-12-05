@@ -55,6 +55,7 @@ test("every turn pre-approves rtk's read-only commands and nothing that writes, 
     expect(DENIED_TOOLS).toContain(`Bash(rtk ${c} --output*)`);
     expect(DENIED_TOOLS).toContain(`Bash(rtk ${c} *--output*)`);
   }
+  expect(DENIED_TOOLS).toContain("Monitor"); // a watch would outlive the turn's result
   expect(READ_ONLY_TOOLS).toContain("Bash(rtk git diff *)");
   expect(READ_ONLY_TOOLS).toContain("Bash(rtk ls)");
   for (const r of READ_ONLY_TOOLS) {
