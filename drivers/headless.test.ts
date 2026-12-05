@@ -22,6 +22,9 @@ const parentEnv = {
   CLAUDE_CODE_CHILD_SESSION: "1",
   CLAUDECODE: "1",
   CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS: "0",
+  CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "0",
+  CLAUDE_CODE_DISABLE_CRON: "0",
+  CLAUDE_CODE_DISABLE_WORKFLOWS: "0",
   EVAL_PROMPT_ENHANCER_MODE: "rewrite",
 };
 const req = (over: Partial<TurnRequest> = {}): TurnRequest => ({
@@ -59,16 +62,21 @@ test("first turn: no --resume, the confirmed flags, prompt on stdin, cost and us
   expect(t.duration_ms).toBeGreaterThanOrEqual(t.startup_ms);
 });
 
-test("child environment: plan sign-in only, plugin sees a headless run, Explore off; never --bare or bypass", async () => {
+test("child environment: plan sign-in only, plugin sees a headless run, Explore, background tasks, cron and workflows off; never --bare or bypass", async () => {
   const { argv, env } = seenBy(turnOf(await run(req())));
   for (const k of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE", "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDECODE", "EVAL_PROMPT_ENHANCER_MODE"]) {
     expect(env).not.toHaveProperty(k);
   }
   expect(Object.keys(env).filter((k) => k.startsWith("CLAUDE")).sort())
-    .toEqual(["CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS", "CLAUDE_CODE_OAUTH_TOKEN"]);
+    .toEqual(["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_DISABLE_CRON", "CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS",
+      "CLAUDE_CODE_DISABLE_WORKFLOWS", "CLAUDE_CODE_OAUTH_TOKEN"]);
   expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("oauth-test");
-  expect(env.CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS).toBe("1"); // set after the filter, over the parent's "0"
+  // All set after the filter, over the parent's "0".
+  expect(env.CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS).toBe("1");
+  expect(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
+  expect(env.CLAUDE_CODE_DISABLE_CRON).toBe("1");
+  expect(env.CLAUDE_CODE_DISABLE_WORKFLOWS).toBe("1");
   expect(env.KEEP_ME).toBe("1");
   expect(argv.join(" ")).not.toMatch(/--bare|bypassPermissions|dangerously/);
 });

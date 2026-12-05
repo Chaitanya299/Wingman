@@ -211,7 +211,10 @@ export async function runTurn(req: TurnRequest, opts: RunOptions): Promise<TurnO
         buf += dec.decode(chunk, { stream: true });
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
-        // The result is the last event: stop reading there, even if a child of the run keeps stdout open.
+        // With background tasks, cron and workflows off (see spawn()) and Monitor denied by wingman, the result is the
+        // last event, except that an MCP task (an MCP server's long-running task) can still run in the background and
+        // start another turn. Anything after the first result is cut off. Stop reading there, even if a child of the run
+        // keeps stdout open.
         for (const line of lines) if (take(line)) return;
       }
       take(buf);
@@ -264,9 +267,20 @@ export async function runTurn(req: TurnRequest, opts: RunOptions): Promise<TurnO
 function spawn(req: TurnRequest, opts: RunOptions) {
   return Bun.spawn([...(opts.claude ?? ["claude"]), ...claudeArgs(req)], {
     cwd: opts.cwd,
-    // Set after childEnv(), which would drop it: codebase questions go to Wingman's Sonnet scout, not Explore on the
-    // main model (verified-flags row 12, v2.1.198+). Whether -p honours it is checked by the live smoke test.
-    env: { ...childEnv(opts.env ?? process.env), CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS: "1" },
+    // All set after childEnv(), which drops CLAUDE* variables, and over any value the parent had. Nothing in a turn
+    // may outlive it (the group is stopped EXIT_GRACE_MS after the first result), so background work can only lose answers.
+    env: {
+      ...childEnv(opts.env ?? process.env),
+      // Codebase questions go to Wingman's Sonnet scout, not Explore on the main model (verified-flags row 12, v2.1.198+).
+      CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS: "1",
+      // Claude waits for a subagent before ending the turn. Otherwise a background helper's answer comes in a second
+      // turn after the first result event, which the driver never reads (live check, 5 December 2026).
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+      // No /loop or CronCreate: a pending wakeup would start another turn after the result.
+      CLAUDE_CODE_DISABLE_CRON: "1",
+      // No workflows: they run in the background too, and could start another turn after the result.
+      CLAUDE_CODE_DISABLE_WORKFLOWS: "1",
+    },
     detached: true, // its own process group: see "Stopping runs"
     stdin: new Blob([req.prompt]),
     stdout: "pipe",
