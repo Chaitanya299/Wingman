@@ -296,3 +296,10 @@ test("writeLog appends one line per event and drops day files older than 30 days
   expect(readFileSync(file, "utf8").trim().split("\n")).toHaveLength(2);
   expect(readdirSync(dir).sort()).toEqual(["decisions-2026-11-20.jsonl", "decisions-2026-12-05.jsonl", "notes.txt"]);
 });
+
+test("writeLog names the day file by the local date, early morning and late evening alike", () => {
+  const dir = tmp();
+  const ev = { session_id: "s", turn_id: "t" } as Parameters<typeof writeLog>[0];
+  expect(writeLog(ev, dir, new Date(2026, 11, 5, 0, 30))).toEndWith("decisions-2026-12-05.jsonl");
+  expect(writeLog(ev, dir, new Date(2026, 11, 5, 23, 30))).toEndWith("decisions-2026-12-05.jsonl");
+});

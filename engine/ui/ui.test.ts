@@ -97,6 +97,14 @@ test("commands: /raw, /set, /new, /help and /quit", async () => {
   expect(all).toContain("new session");
 });
 
+test("a call refused by Wingman's own deny rule is shown as blocked, with no r offer", async () => {
+  const s = scripted(["*deny this one"], ["r"]);
+  await runSession(s.io, opts([], { disallowed_tools: ["Bash(rm -rf *)"] }));
+  expect(s.all()).toContain("blocked by Wingman's deny rules: Bash(rm -rf build)");
+  expect(s.all()).not.toContain("[r] allow and carry on");
+  expect(s.sent()).toHaveLength(1); // no rerun
+});
+
 test("a denied tool call is shown, and r carries on with it allowed", async () => {
   const s = scripted(["*deny this one"], ["r"]);
   await runSession(s.io, opts());
@@ -170,10 +178,10 @@ test("screens: pass-through lines and the ask screen", async () => {
 test("wingman run: one scripted turn, JSON out; a prompt that needs facts goes as typed", async () => {
   const r = await runOnce("fix the login", opts());
   expect(r.code).toBe(0);
-  expect(r.out).toMatchObject({ ok: true, reason: "raw", unanswered: [expect.any(String)] });
+  expect(r.out).toMatchObject({ ok: true, reason: "raw", unanswered: [expect.any(String)], framework: null });
   expect(JSON.parse(String(r.out.answer)).prompt).toBe("fix the login");
   const ok = await runOnce(CLEAR, opts());
-  expect(ok.out).toMatchObject({ ok: true, reason: "already clear", framework: expect.any(String) });
+  expect(ok.out).toMatchObject({ ok: true, reason: "already clear", framework: null }); // sent as written: no framework
 });
 
 test("Ctrl-C during a turn cancels it and the loop goes on; Ctrl-C outside a turn leaves", async () => {
@@ -326,4 +334,12 @@ test("deny rules go with every turn, after the allow-list's rules", async () => 
   const at = argv.indexOf("--disallowedTools");
   expect(argv.slice(at + 1, at + 2)).toEqual(deny);
   expect(argv.indexOf("--allowedTools")).toBeGreaterThan(at);
+});
+
+test("a send without a brief names no framework, even with a routing line added", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
+  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
+  const routed = { ...p, reason: "already clear" as const, added: [{ tag: "side_job", text: "x", why: "y" }] };
+  expect(reviewScreen(routed, "sonnet")).toContain("Framework: none");
+  expect(autoLine(routed, "sonnet")).not.toContain(String(p.classified!.framework));
 });

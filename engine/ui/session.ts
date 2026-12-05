@@ -41,6 +41,14 @@ export interface SessionOptions {
 
 const CTRL_C = "\u0003";
 
+/** True when the deny rule covers the denied call: r cannot lift it, since a deny rule wins over an allow rule.
+ *  ponytail: matches the whole call's text, with `*` as any text. Claude Code matches parsed words, strips wrappers
+ *  (`timeout`, …) and leading `VAR=value`, and checks each part of a compound command, so an escaped spelling, a
+ *  wrapped or prefixed call, or one inside `cd x && …` that it refused may still be offered: r then reruns and is
+ *  refused again (one wasted turn). Strip those before matching if that ever shows up in use. */
+const covers = (deny: string, rule: string) =>
+  new RegExp(`^${deny.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[\\s\\S]*")}$`).test(rule);
+
 /** Runs until /quit, end of input or Ctrl-C at the prompt. Returns the exit code. */
 export async function runSession(io: IO, o: SessionOptions): Promise<number> {
   let mode: Mode = o.mode ?? "review";
@@ -99,7 +107,11 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
     if (r.event) log(r.event);
     // A denied tool call is shown, with an offer to carry on with it allowed (checklist 9.7).
     if (r.outcome.ok && r.outcome.turn.permission_denials.length) {
-      const rules = [...new Set(r.outcome.turn.permission_denials.map(denialRule))];
+      const all = [...new Set(r.outcome.turn.permission_denials.map(denialRule))];
+      const blocked = all.filter((x) => (o.disallowed_tools ?? []).some((d) => covers(d, x)));
+      const rules = all.filter((x) => !blocked.includes(x));
+      if (blocked.length) io.out(`blocked by Wingman's deny rules: ${blocked.join(", ")}`);
+      if (!rules.length) return 0;
       io.out(`denied: ${rules.join(", ")}`);
       const k = await io.key("[r] allow and carry on   [Enter] continue");
       if (k === CTRL_C) return 130;
@@ -229,7 +241,8 @@ export async function runOnce(prompt: string, o: SessionOptions): Promise<{ code
     code: t ? 0 : 1,
     out: {
       ok: Boolean(t), answer: t?.text ?? null, error: r.outcome.ok ? null : r.outcome.error.kind,
-      session_id: r.state.session_id, model: p.model, effort: p.effort, framework: p.classified?.framework ?? null,
+      session_id: r.state.session_id, model: p.model, effort: p.effort,
+      framework: p.reason === "brief" ? (p.classified?.framework ?? null) : null, // none when sent as written
       reason: p.reason, added: p.added.map((a) => a.tag), cost_usd: r.event?.actual_cost_usd ?? null,
       permission_denials: t?.permission_denials.length ?? 0, ...(unanswered ? { unanswered } : {}), ...(log_error ? { log_error } : {}),
     },

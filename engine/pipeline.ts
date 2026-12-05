@@ -463,7 +463,9 @@ const KEEP_DAYS = 30;
 /** Appends the event to today's file and deletes day files older than 30 days. */
 export function writeLog(event: DecisionLogEvent, dir = LOG_DIR, now = new Date()): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const file = join(dir, `decisions-${now.toISOString().slice(0, 10)}.jsonl`);
+  // The local day: a turn at 4 am belongs to that morning's file, not to yesterday's in UTC.
+  const day = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+  const file = join(dir, `decisions-${day}.jsonl`);
   appendFileSync(file, JSON.stringify(event) + "\n", { mode: 0o600 });
   for (const f of readdirSync(dir)) {
     const day = /^decisions-(\d{4}-\d{2}-\d{2})\.jsonl$/.exec(f)?.[1];

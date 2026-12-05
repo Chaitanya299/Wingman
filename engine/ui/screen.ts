@@ -46,7 +46,8 @@ export function jobLines(p: Ready): string[] {
 /** Review mode (checklist 4.1, 5.7): framework, model, what was added, the text, then the keys. */
 export function reviewScreen(p: Ready, current: Tier | null): string {
   const tags = addedTags(p);
-  const head = [`Framework: ${p.classified?.framework ?? "none"}`, `Model: ${Name(p.model)}`];
+  const framework = p.reason === "brief" ? (p.classified?.framework ?? "none") : "none"; // as written: no framework
+  const head = [`Framework: ${framework}`, `Model: ${Name(p.model)}`];
   if (tags.length) head.push(`Added: ${tags.join(", ")}`);
   const jobs = jobLines(p);
   const lines = [head.join(" · ")];
@@ -68,7 +69,7 @@ export function autoLine(p: Ready, current: Tier | null): string {
     return passLine(p) + (sw ? `\n${sw}` : "");
   }
   const tags = addedTags(p);
-  const parts = [p.classified.framework, Name(p.model)];
+  const parts = [...(p.reason === "brief" ? [p.classified.framework] : []), Name(p.model)]; // as written: no framework
   if (tags.length) parts.push(`added ${tags.join(", ")}`);
   if (p.decision?.side) parts.push(`job 2 on ${Name(p.decision.side.model)}`);
   const sw = switchLine(p, current);
