@@ -413,8 +413,11 @@ test("R3-1: an order after a colon in the scout summary is dropped", () => {
 });
 
 test("N1 end to end: a pointer named like a verb keeps the brief and the answer", () => {
+  // A clear action needs no goal question: the brief goes out first time, the verb-named pointer not dropped.
+  const deploy = decide("deploy.sh fails on the npm ci step, fix it");
+  if (!("classified" in deploy)) throw new Error(`gate passed it through: ${deploy.pass_through.reason}`);
+  expect(rewrite({ result: deploy.classified, pointers: ["deploy.sh"] })).toMatchObject({ kind: "brief", dropped: [] });
   for (const [prompt, pointer] of [
-    ["deploy.sh fails on the npm ci step, fix it", "deploy.sh"],
     ["the upload in upload.ts crashes sometimes", "upload.ts"],
     ["the login route returns 500", "server/api/login.post.ts"],
   ] as const) {
@@ -481,7 +484,7 @@ const TABLE: [string, string, string?][] = [
   ["fix the login", "ask: symptom", "brief: role symptom plan workflow guardrails done_when review"],
   ["rename getUser to fetchUser in api/users.ts, only that function, npm test users must pass", "send: already clear"],
   ["the checkout page is slow sometimes, no idea why", "ask: goal", "brief: role goal hypotheses plan workflow guardrails done_when review"],
-  ["migrate utils.py to TypeScript and write a commit message", "ask: goal", "brief: role goal plan guardrails done_when review out_of_scope"],
+  ["migrate utils.py to TypeScript and write a commit message", "brief: role plan guardrails done_when review out_of_scope"],
   ["should we use Redis or Postgres for the session store?", "send: nothing to add"],
   ["fix the typo in the parse_args docstring in cli.py, a one-line change", "brief: done_when out_of_scope"],
   ["fix the TypeError: cannot read properties of undefined at src/cart.ts:42", "brief: done_when"],
@@ -499,7 +502,7 @@ const TABLE: [string, string, string?][] = [
   ],
   ["the navbar layout breaks on mobile, make it responsive", "ask: acceptance", "brief: role acceptance workflow done_when"],
   ["add a Stripe webhook handler for invoice.paid events", "ask: acceptance", "brief: role acceptance docs plan workflow guardrails done_when review"],
-  ["refactor the order service, split pricing logic into its own module", "ask: goal", "brief: role goal workflow done_when out_of_scope"],
+  ["refactor the order service, split pricing logic into its own module", "ask: pointers", "brief: role pointers workflow done_when out_of_scope"],
   [
     "upgrade react from 17 to 18 across the app",
     "ask: pointers +interview",
