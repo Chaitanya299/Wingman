@@ -174,7 +174,8 @@ export interface PrepareOptions {
   requested?: Tier | null;
   /** --raw: send as typed, no classifying or routing. */
   raw?: boolean;
-  /** false: rules only, no model call. */
+  /** false: rules only, no model call. Only tests set it, to drive the rewriter: an unsure result is rewritten from the
+   *  rules' guess, not sent as typed (ADR-0010's fail-open covers a failed call). The wingman command never sets it. */
   haiku?: HaikuOptions | false;
 }
 
