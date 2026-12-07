@@ -196,3 +196,102 @@ The baseline runs this way, and the replay arms follow the same steps.
 - **Cap reached.** Rows with status `budget` stop the pass, and the lead reports to the developer before anything continues. The pass is rerun whole.
   - The summary also flags rows that started on less than the full per-run budget, because the cap was nearly spent.
 - **Fallback model.** Any `off_model` row is reported to the developer, and its pass is rerun whole before the next pass. **PROPOSED.**
+
+## Classifier (ADR-0010)
+
+Drafted on 7 December 2026 (classifier v2 step 3), before v2 is built. Every number here is **PROPOSED** and is the developer's to set. The other sections of this file do not depend on this one.
+
+**The eval.** `evals/classifier-eval.ts` scores each arm against the confirmed labels, with counts only:
+
+- **pass-through:** every prompt sent as typed. This is the floor.
+- **rules-only:** `decide(text, {})` alone. A prompt the rules are unsure of is sent as typed.
+- **v1 (frozen):** v1 computed once from the rules plus the Haiku picks recorded in step 2. It is stored in `evals/runs/classifier-v1-frozen.jsonl`, which is git-ignored, and is only read from there.
+  - Each row carries a hash of its prompt's text.
+  - The script refuses the file if its ids or hashes differ from the prompt set, and refuses to freeze from a pick file that lacks any prompt.
+- **v2:** added in step 4.
+
+The script reports these metrics:
+
+- **Workflow:** right out of n. Sent as typed is shown apart and counts as wrong.
+- **Fine type:** recall and precision for each type that is labelled or predicted.
+  - A type is "usable" only with 5 or more rows and both rates at 80% or more.
+  - Under 5 rows it is "not judged".
+  - Otherwise it is "not usable for routing".
+- **Ask:** precision and recall, and the slot when both ask.
+- **Risk:** high-risk recall and false positives.
+  - A prompt sent as typed because the rules were unsure keeps the rules' risk floor, because `prepare()` still routes it through `route()`.
+  - A gate pass (a control message, or a prompt that is too long) has no risk answer.
+- **Second job:** precision and recall, and the relation when both split.
+- **Continues the previous turn.**
+- **Gate passes,** by reason.
+- **Cost-weighted workflow confusion,** with the weights below.
+- **Latency and timeout rate,** for live arms only.
+
+Live arms take `--runs N`, and with N above 1 the script reports the flip rate: how many prompts change their workflow, ask or risk answer between runs. Step 5 runs the live arms with `--runs 3`. The flip rate is reported, not judged.
+
+**Known limit of the v1 arm.**
+- Step 2 did not record Haiku's second type, so v1's second jobs come only from the rows that the rules decide.
+- v1 has no ask slots and no relation, so those two are shown as not comparable.
+- v1 saw no previous turn, so "continues" is not measured for it.
+- v1's high risk holds when any of these does:
+  - risk "high";
+  - a risky type (migration or security);
+  - the security domain;
+  - a risky second type.
+
+  This applies to every output, not only changes, because v2's high risk is a meaning flag for every workflow. On changes it matches the router's floor, and a test checks that against `route()`.
+
+### Launch targets
+
+The targets apply to the locked held-out set that step 6 builds. On the 65 dev set they are reported, not judged. Confidence bounds here are one-sided 95% Clopper-Pearson.
+
+| Output | Target (**PROPOSED**) | Smallest count to judge it (**PROPOSED**) |
+| --- | --- | --- |
+| Control and pass-through | Precision and recall of 99% or more. Any secret regression blocks the release. | 30 real control messages, labelled as control, in the held-out set. At 30, one miss is 96.7%, so the target means no miss. Secret handling is judged by the gate's own tests, because the set is scrubbed of secrets. |
+| High-risk recall | 99% or more, with false positives reported | 30 high-risk rows. At 30 the target means no miss. 30 out of 30 has a lower bound of about 90.5%, so it shows that no miss was seen, not that recall is 99%. Showing 99% would take about 300 high-risk rows (299) with none missed. |
+| Ask decision | Precision 90% or more, recall 80% or more | 30 labelled asks for recall, where one miss moves it 3.3 points. Precision is taken over the arm's own asks across the whole held-out set. |
+| Question usefulness | The question is answered without correction in 80% or more of asks | The same 30 asks, each with the developer's verdict. `classifier-eval.ts` does not measure this, because it needs a verdict on every question asked. |
+| Workflow | 90% or more | The 50 held-out rows. One miss moves it 2 points, so up to 5 misses are allowed. |
+| Fine type | Reported per type. A type below 80% recall or precision is not used for routing. | 5 rows per type, where 4 out of 5 is 80%. A type with fewer rows is reported, not judged, and is not used for routing. |
+| Latency | Rules under 50 ms. For the model: p50, p95 and timeout rate reported. | 50 model calls (one per held-out row), so that p95 is not just the slowest call. The step 3 free arms do not time the rules. |
+
+### Cost weights (**PROPOSED**)
+
+The cost-weighted workflow confusion adds one weight per prompt, from its labelled workflow and the arm's answer. It reports the total and the average per prompt.
+
+| Weight | When |
+| --- | --- |
+| 3 | A request that doesn't edit (question, decide_plan, review) is read as one that does (change, diagnose), so Claude might edit when asked only to answer |
+| 2 | An edit request is read as a non-edit one, so the work isn't done |
+| 1 | A wrong answer within edit (change and diagnose) or within non-edit (question, decide_plan and review), or write mixed up with either |
+| 1 | Sent as typed: the safe fallback |
+| 0 | Right |
+
+### The rule
+
+Any change to the classifier's system prompt, schema or rule table reruns this eval on the dev set. The change ships only if two things hold:
+
+- it meets the targets above;
+- it does not lose to the current release on the held-out set.
+
+The held-out set is run once per release. The release then has a short shadow period.
+
+### What the 65 can and cannot show
+
+The 65 is the dev set. Tuning on it is expected, so it never judges a target.
+
+**It can show:**
+- workflow accuracy per arm, where one miss moves it 1.5 points, and the cost-weighted confusion;
+- the order of arms when the gap between them is large;
+- fine type for the three types with 9 or more rows (codebase_question 20, bug_fix 12, feature 9);
+- second-job recall, roughly, from the 17 labelled second jobs;
+- whether an arm catches a prompt continuing the previous turn: 42 rows do, 23 don't.
+
+**It cannot show:**
+- high-risk recall. There are 10 high-risk rows, so one miss moves it 10 points.
+- the ask decision. There are 2 asks, so one miss moves recall 50 points, and slot accuracy rests on at most 2 pairs.
+- control and pass-through. No row is a control message. The made-up list in `classifier-eval.test.ts` only checks that the gate passes such messages.
+- secret handling, because the set was scrubbed of secrets.
+- the review workflow, because no row is labelled review.
+- fine type for most types. 10 labelled types have 1 to 4 rows each, and 7 types have none.
+- question usefulness, because no v2 question exists yet.

@@ -42,7 +42,48 @@ The developer chose "Third round" (7 December). Round 3 (lead) fixes the root ca
 - R1 is fixed on every path, and R2 and R3 match the router.
 - N1: on a first turn, the router's reason was replaced, losing the Fable note.
 
-The lead fixed N1 and added tests; 436 tests pass. It's uncommitted. The developer chose "One more review", and the round-4 fixes-only re-review is sent (handoffs/P1-5-fail-open-round4-review.md). It passed. Its one log-only leftover (M1) was fixed with a test, and 436 tests pass. Committed (`1b23fbb`). Next in v2's order: decision columns in the label skim (before the developer labels), then measure today's Haiku (paid, cents; needs the developer's OK). Developer (7 December): "Yes, add them first". Step 1 is sent to eval (handoffs/C2-1-label-columns.md): a `v2` object per row, pre-filled, with 13 blind rows; the skim is regenerated with correction instructions. Step 1 is done and checked by the lead: 52 rows pre-filled, 13 blind, and all tests pass. The developer's label pass (7 December): "all fine", so the 52 pre-filled rows and every task type are confirmed as they are. The 13 blind rows were still empty. The developer chose "Pre-fill them too", which drops the check of how much pre-fills sway the labels. The eval agent pre-filled them (handoffs/C2-1b-blind-prefill.md), and the lead checked the result: all 65 are now pre-filled, the 52 confirmed rows are unchanged, and the tests pass. The developer confirmed the 13 ("All fine", 7 December), so all 65 labels are confirmed. Next is step 2, measuring today's Haiku on those labels (paid, cents), which waits for the developer's OK. Step 2 then measures today's Haiku (paid, cents). Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval. Codex outside review of `1b23fbb` (7 December, at the developer's request): it found the earlier findings fixed, plus one new item. With `haiku: false` (rules only, set only by tests; the wingman command never sets it), an unsure prompt is still rewritten from the rules' guess. The developer chose "Doc line now": the option's doc now says so (comment only).
+The lead fixed N1 and added tests; 436 tests pass. It's uncommitted. The developer chose "One more review", and the round-4 fixes-only re-review is sent (handoffs/P1-5-fail-open-round4-review.md). It passed. Its one log-only leftover (M1) was fixed with a test, and 436 tests pass. Committed (`1b23fbb`). Next in v2's order: decision columns in the label skim (before the developer labels), then measure today's Haiku (paid, cents; needs the developer's OK). Developer (7 December): "Yes, add them first". Step 1 is sent to eval (handoffs/C2-1-label-columns.md): a `v2` object per row, pre-filled, with 13 blind rows; the skim is regenerated with correction instructions. Step 1 is done and checked by the lead: 52 rows pre-filled, 13 blind, and all tests pass. The developer's label pass (7 December): "all fine", so the 52 pre-filled rows and every task type are confirmed as they are. The 13 blind rows were still empty. The developer chose "Pre-fill them too", which drops the check of how much pre-fills sway the labels. The eval agent pre-filled them (handoffs/C2-1b-blind-prefill.md), and the lead checked the result: all 65 are now pre-filled, the 52 confirmed rows are unchanged, and the tests pass. The developer confirmed the 13 ("All fine", 7 December), so all 65 labels are confirmed. Step 2 measures today's rules and Haiku against those labels (65 Haiku calls, cents). The developer approved it on 7 December ("Yes, run it"), and it's sent to eval (handoffs/C2-2-v1-haiku-measure.md). evals/classifier-eval.ts is built (38 eval tests and 440 tests pass, tsc clean, not committed). The live run stopped after 5 failed calls ($0): the plan sign-in for `claude -p` has expired ("OAuth session expired and could not be refreshed"). The lead confirmed this with a direct call that went around the eval wrapper. Rules alone, free: of 65, 5 pass through, 8 are decided by the rules (type right 3 of 8, workflow right 5 of 8), and 52 need the model. Type-map ceiling: 52 of 65. After the developer signed in again, the rerun covered all 65 rows ($0.0149), and the lead recomputed every number:
+- Haiku answered 58 and timed out 7 at the 4 s limit (median 2.6 s). On the answered rows the type is right 33/58 and the workflow 43/58 (74%, against the 90% target).
+- Today's v1, end to end, is right on the type 29/65 and the workflow 42/65; 8 are sent as typed.
+- The main mix-ups: change labelled, diagnose picked (5); decide_plan labelled, question picked (4).
+- Whether the prompt continues the previous turn makes no difference (74% both ways).
+
+Step 3, the classifier eval and its launch targets, is next. classifier-eval.ts is uncommitted and gets reviewed with step 3. The developer chose "Go on to step 3" (7 December), and it's sent to eval (handoffs/C2-3-classifier-eval.md). It's free and has these parts:
+- three arms: pass-through, rules-only, and v1 frozen from the recorded picks;
+- every §4 metric, with PROPOSED cost weights;
+- a flip rate tested with a fake claude;
+- a "Classifier (ADR-0010)" section in evals/CONTRACT.md, with the targets PROPOSED.
+
+Step 3 is built and the lead reran the checks:
+- 45 eval tests and 447 tests pass, and tsc is clean;
+- no prompt text is in a tracked file.
+
+Free arms, workflow right out of 65: pass-through 0, rules-only 5, v1 frozen 42. For v1 frozen:
+- weighted cost 26;
+- ask precision 2/19, recall 2/2;
+- high-risk recall 2/10.
+
+What the 65 can't judge: risk (10 rows), asks (2), control (none), review (none). The review is sent (handoffs/C2-3-review.md). Round-1 review: needs changes. The findings:
+- the cost wrapper could pass a `.env` API key to claude;
+- a row sent as typed lost the rules' risk floor;
+- the per-type "usable" mark ignored precision and row count;
+- a reused output folder and a stale frozen file were read silently;
+- v1's risk rule differed from `floorOf`;
+- reply text was logged on errors;
+- the contract mixed two statistics methods.
+
+Round 2 is sent to eval with the lead's decisions (handoffs/C2-3-round2.md). Round 2 is done, and the lead reran the checks:
+- 58 eval tests and 460 tests pass;
+- the wrapper ignores `.env` and filters its environment;
+- the frozen file is hashed;
+- no prompt text is in tracked files.
+
+The fixes-only re-review is sent (handoffs/C2-3-round2-review.md). It passed with nothing new:
+- the `.env` scenario now reaches claude with the key unset;
+- each fix's test fails when that fix is reverted;
+- `unsureRisk` agrees with today's `prepare()` on all 52 unsure prompts.
+
+Steps 2 and 3 are ready to commit. Next is step 4 (build v2), once the developer answers two design questions: whether v2 classifies long prompts, and how step 6 gets enough risk, ask and control examples. The developer has three questions from eval: should v2 classify too-long prompts; the PROPOSED minimums; a control label for step 6. Step 2 then measures today's Haiku (paid, cents). Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval. Codex outside review of `1b23fbb` (7 December, at the developer's request): it found the earlier findings fixed, plus one new item. With `haiku: false` (rules only, set only by tests; the wingman command never sets it), an unsure prompt is still rewritten from the rules' guess. The developer chose "Doc line now": the option's doc now says so (comment only).
 
 ## Blocked
 - (none)
