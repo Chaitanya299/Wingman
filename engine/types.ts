@@ -241,7 +241,8 @@ export interface LedgerEntry {
 export interface DecisionLogEvent {
   session_id: string;
   turn_id: string;
-  /** null when the gate passed the prompt through before classifying (control messages, secrets, `--raw`). */
+  /** null when the prompt went as typed without a usable classification: control messages, secrets, `--raw`, and an
+   *  "unsure" turn (ADR-0010; `reason` tells them apart). */
   classifier: Omit<ClassifierResult, "prompt"> | null;
   /** null when routing is off (`--raw`). */
   route: Route | null;
@@ -249,6 +250,9 @@ export interface DecisionLogEvent {
   enhancer_latency_ms: number;
   /** True when the prompt was sent as written. */
   pass_through: boolean;
+  /** Why it went as it did: a gate pass reason, "raw", "error", "unsure", "already clear", "brief", "brief too long" or
+   *  "rewrite refused" (pipeline.ts `Ready.reason`). A short name, never prompt text. */
+  reason: string;
   /** True when Wingman asked the developer a question before the turn. */
   asked_question: boolean;
   /** The turn's cost (`TurnResult.turn_cost_usd`). */

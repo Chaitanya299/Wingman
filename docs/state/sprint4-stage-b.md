@@ -18,7 +18,31 @@ Focus: build Wingman Stage B (ADR-0009), a `wingman` entry point that runs Claud
 - P0-4 part 1: set is 65 prompts from 8 repos with proven checks (git-ignored). Second review failed: the developer's own rtk hook approves most Bash commands in -p runs, the portfolio rows start a networked MCP server, plus 4 harness fixes. The developer chose a deny list for network and install commands (claude-flow's MCP tools included), no MCP for rows with a .mcp.json, and accepted portfolio's hook log line. Round 3's re-review failed (third failed round): two claude-flow deny rules need the space dropped; the user-scope claude-flow MCP server still starts; real runs save transcripts with prompt text under ~/.claude; worktree cleanup gaps; rtk lint and pytest side effects. The developer chose round 4 with no MCP in any eval run and no saved transcripts; round 4 failed its re-review (the developer's own settings still widen eval runs). The developer chose project settings only for eval runs; round 5 failed its re-review (auto memory, a project-enabled plugin and the home CLAUDE.md still reach runs). The developer chose round 6 with a fixes-only re-review, then the smoke run; round 6 passed its fixes-only review and the harness is committed (`bad8ac5`). The smoke run passed on 5 December ($0.17; plan sign-in, Opus only, isolation held, nothing leaked). Outward-facing tools are denied (committed). The Task tool stays allowed in eval runs (the developer, 7 December: "Keep Task"), with repo snapshots before and after the baseline. Pre-baseline fixes (after a Codex outside review; review passed on round 2, small leftovers fixed): each pass records the Claude Code version per pass and per row, plus hashes of the prompts, cases and harness; `--summarize` combines staged passes and refuses any that differ; evals/CONTRACT.md drafts the Phase 1 rules with every number PROPOSED for the developer. The full baseline waits for the developer's label skim and cost approval (~$66–330 API-equivalent for 3 passes). Eval: evals/replay.ts could import childEnv from drivers/headless.ts (one copy).
 
 - P1-6 interface (lead): the wingman command and its screen are built; round-2 review found two small gaps (a floor-forced switch can be declined in configs without Opus; a requested model outlives its task); the developer chose to block the decline and end a named model at the next task; both fixed (405 tests pass); round-3 review passed; committed (5bdf885). Live check done ($2.76, every mode works); the helper's lost result is fixed and confirmed live (runs turn off background tasks, cron and workflows; wingman denies Monitor). Leftovers done and committed: no r offer for deny-rule refusals, no framework shown for unrewritten sends, local-day log files, and two clear actions skip the goal question (19 to 14 of 65 eval prompts); the classifier part passed on its third round, the one the developer chose (`fab21fb`, rewriter tests `1258730`). Read-only rtk commands are now pre-approved, with --output denied on rtk git diff/log/show (review passed; live recheck passed: no --output form ran).
-- Classifier v2 proposal (`docs/sprint4/classifier-v2-proposal.md`, 7 December): the rules' type matches the agent's labels on 11 of 60 and Haiku runs on 52 of 60, unmeasured. Codex's and Claude's designs are combined: rule facts, one strict-schema Haiku call for meaning, send as typed by default, ask only for facts the developer owns, rewrite policy per workflow set by the P1-7 replay. Approved by the developer on 7 December and recorded as ADR-0010 (it supersedes ADR-0009's classification clause only). Not built yet. Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval.
+- Classifier v2 proposal (`docs/sprint4/classifier-v2-proposal.md`, 7 December): the rules' type matches the agent's labels on 11 of 60 and Haiku runs on 52 of 60, unmeasured. Codex's and Claude's designs are combined: rule facts, one strict-schema Haiku call for meaning, send as typed by default, ask only for facts the developer owns, rewrite policy per workflow set by the P1-7 replay. Approved by the developer on 7 December and recorded as ADR-0010 (it supersedes ADR-0009's classification clause only). Committed as `c21c288`; the pre-baseline fixes as `4cbc912`. Step 0, fail open, is built by the lead: when the rules are unsure and Haiku gives no answer, the prompt goes as typed on the current model, with reason "unsure". 433 tests pass. Its round-1 review failed. Findings:
+- the fail-open skipped the Opus risk floor;
+- a named model was ignored;
+- the log had no reason;
+- the turn's mentions were dropped.
+
+The lead fixed them all:
+- the typed text goes on the named or current model, lifted to Opus by the risk floor;
+- the rules' result is carried but not acted on;
+- the log gains `reason`.
+
+435 tests pass. The fixes-only re-review is sent (handoffs/P1-5-fail-open-round2-review.md). Re-review: needs changes (second failed round). Findings 1–5 are fixed, but carrying the rules' classification opened three new problems:
+- R1 (high): after `/set model`, an unsure prompt that shifts topic is re-prepared from the rules' guess and gets rewritten into a brief;
+- R2: an upward lift is never confirmed, and a named Fable gets no Team-plan note;
+- R3: with Opus not allowed, a risky prompt stays low without asking.
+
+The developer chose "Third round" (7 December). Round 3 (lead) fixes the root cause:
+- no classification rides along, only its mentions;
+- the router picks the model from the session's model as the hint, so its floor, confirm, Fable and allowed-model rules all apply.
+
+436 tests pass, including the reviewer's R1 sequence through runSession. The fixes-only re-review is sent (handoffs/P1-5-fail-open-round3-review.md). Round 3's re-review found one small item, so it is the third failed round:
+- R1 is fixed on every path, and R2 and R3 match the router.
+- N1: on a first turn, the router's reason was replaced, losing the Fable note.
+
+The lead fixed N1 and added tests; 436 tests pass. It's uncommitted. The developer chose "One more review", and the round-4 fixes-only re-review is sent (handoffs/P1-5-fail-open-round4-review.md). It passed. Its one log-only leftover (M1) was fixed with a test, and 436 tests pass. Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval.
 
 ## Blocked
 - (none)

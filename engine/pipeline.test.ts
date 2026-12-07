@@ -18,6 +18,7 @@ import {
   type SessionState,
 } from "./pipeline.ts";
 import { classify } from "./classifier/index.ts";
+import { passLine, switchLine } from "./ui/screen.ts";
 import type { ModelUsage } from "./types.ts";
 
 const FAKE_KEY = "sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE"; // matches hasSecret's shape; not a real key
@@ -94,11 +95,78 @@ test("unsure rules: the Haiku pick re-classifies the prompt", async () => {
   expect(c.framework).toBe("Investigate");
 });
 
-test("unsure rules and a failed Haiku call: the rules decide", async () => {
-  for (const reply of ["not json", json("no type here"), json('{"task_type":"nonsense"}'), JSON.stringify({ is_error: true, result: "x" })]) {
-    const p = await prepare("fix the login", newSession(), { config, haiku: haiku(reply) });
-    expect(p.classified!).toMatchObject({ decided_by: "needs_model", task_type: "bug_fix" });
+test("unsure rules and a failed Haiku call: sent as typed on the current model (ADR-0010, checklist 4.8)", async () => {
+  const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "high", context_tokens: 5000 } satisfies SessionState;
+  const pr = "make the header look better"; // unsure, low risk
+  const failures = [
+    ...["not json", json("no type here"), json('{"task_type":"nonsense"}'), JSON.stringify({ is_error: true, result: "x" })].map((r) => haiku(r)),
+    { claude: ["/nonexistent/claude"], env, timeout_ms: 2000 }, // a missing binary
+    { claude: ["sh", "-c", "printf partial; exit 3", "fake"], env, timeout_ms: 2000 }, // a crash with partial output
+  ];
+  for (const h of failures) {
+    const p = ready(await prepare(pr, s, { config, haiku: h }));
+    // No classification rides along, so nothing later can rebuild a brief or a question from the rules' guess.
+    expect(p).toMatchObject({ pass_through: true, reason: "unsure", text: pr, classified: null, added: [], model: "sonnet", effort: "high" });
+    expect(p.decision).toMatchObject({ ask: false, side: null, route: { mode: "stay", model: "sonnet", effort: "high" } });
+    expect(p.decision!.route.reason).toBe("As typed on sonnet: the rules were unsure and Haiku gave no answer.");
+    expect(passLine(p)).toBe("sent as typed: the rules were unsure and Haiku gave no answer on Sonnet");
   }
+});
+
+test("unsure rules and a Haiku timeout: sent as typed", async () => {
+  const slow = { claude: ["sh", "-c", "sleep 5", "fake"], env, timeout_ms: 300 };
+  const p = ready(await prepare("make the header look better", newSession(), { config, haiku: slow }));
+  expect(p).toMatchObject({ pass_through: true, reason: "unsure", text: "make the header look better", model: "opus" });
+});
+
+test("unsure and sent as typed: the router's floor, confirm rule, named model and Fable note still apply", async () => {
+  const bad = haiku("not json");
+  const small = { ...newSession(), session_id: "s1", model: "haiku", effort: "low", context_tokens: 5000 } satisfies SessionState;
+  const big = { ...small, context_tokens: 150_000 };
+  for (const pr of ["fix the login", "drop the users table in prod"]) {
+    const p = ready(await prepare(pr, small, { config, haiku: bad }));
+    expect(p).toMatchObject({ reason: "unsure", text: pr, model: "opus", classified: null });
+    expect(p.decision!.ask).toBe(false); // a small context: no confirm needed
+    expect(switchLine(p, "haiku")).toContain("risky change stays on Opus or above");
+    expect(ready(await prepare(pr, big, { config, haiku: bad })).decision!.ask).toBe(true); // checklist 8.6
+  }
+  // A named model is used; below the risk floor it is still lifted.
+  expect(ready(await prepare("make the header look better", small, { config, haiku: bad, requested: "sonnet" }))).toMatchObject({ model: "sonnet" });
+  expect(ready(await prepare("fix the login", small, { config, haiku: bad, requested: "sonnet" }))).toMatchObject({ model: "opus" });
+  // A named Fable gets the router's Team-plan note and, on a big context, a confirm.
+  const fable = ready(await prepare("make the header look better", big, { config, haiku: bad, requested: "fable" }));
+  expect(fable.decision!.route.reason).toContain("counts against the Team plan");
+  expect(fable.decision!.ask).toBe(true);
+  // With Opus not allowed, a risky prompt is not sent below the floor without asking.
+  const noOpus = { ...config, allowed_models: ["haiku", "sonnet", "fable"] } as typeof config;
+  expect(ready(await prepare("fix the login", small, { config: noOpus, haiku: bad })).decision!.ask).toBe(true);
+  // A first turn keeps the router's reason when something was forced: the Fable note, and why a confirm is asked.
+  const firstFable = ready(await prepare("make the header look better", newSession(), { config, haiku: bad, requested: "fable" }));
+  expect(firstFable).toMatchObject({ model: "fable" });
+  expect(firstFable.decision!.route.reason).toContain("counts against the Team plan");
+  const firstNoOpus = ready(await prepare("fix the login", newSession(), { config: noOpus, haiku: bad }));
+  expect(firstNoOpus.decision!.ask).toBe(true);
+  expect(firstNoOpus.decision!.route.reason).toContain("Opus is not allowed");
+  // A session on Fable with a named model the floor refuses: the log reason never names the guessed type (M1).
+  const onFable = { ...small, model: "fable", effort: "high" } satisfies SessionState;
+  for (const pr of ["fix the login", "drop the users table in prod"]) {
+    const p = ready(await prepare(pr, onFable, { config, haiku: bad, requested: "haiku" }));
+    expect(p).toMatchObject({ model: "fable", effort: "high" });
+    expect(p.decision!.route.reason).toBe("As typed on fable: the rules were unsure and Haiku gave no answer.");
+  }
+  // With nothing forced, a first turn says why it went as typed.
+  expect(ready(await prepare("make the header look better", newSession(), { config, haiku: bad })).decision!.route.reason).toBe(
+    "As typed on opus: the rules were unsure and Haiku gave no answer.",
+  );
+});
+
+test("send: an unsure turn logs its reason and route, and keeps the rules' mentions for the next prompt", async () => {
+  const p = ready(await prepare("the chart is wrong in Stats.tsx", newSession(), { config, haiku: haiku("not json") }));
+  const r = await send(p, newSession(), { cwd: tmp(), run: { claude: fake, env } });
+  if (r.kind !== "turn" || !r.outcome.ok) throw new Error("turn failed");
+  expect(r.event).toMatchObject({ pass_through: true, reason: "unsure", classifier: null, rewritten_text: null, chars_added: 0 });
+  expect(r.event!.route).toMatchObject({ model: p.model });
+  expect(r.state.previous).toEqual({ files: ["Stats.tsx"], symbols: [] });
 });
 
 test("the Haiku call has a hard timeout", async () => {

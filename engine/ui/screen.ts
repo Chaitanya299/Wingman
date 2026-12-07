@@ -19,6 +19,7 @@ export function passLine(p: Ready): string {
     case "brief too long": return `sent as typed with your answers: the brief passed 4,000 characters${on}`;
     case "rewrite refused": return `sent as typed: the rewrite failed its own check${on}`;
     case "error": return `sent as typed: the enhancer failed (${p.error ?? "unknown error"})${on}`;
+    case "unsure": return `sent as typed: the rules were unsure and Haiku gave no answer${on}`;
     case "raw": return `sent as typed (raw)${on}`;
     case "bypass": return `sent as typed (bypass)${on}`;
     case "secret": return `sent as typed: it looks like it holds a secret, so it was not classified or logged${on}`;

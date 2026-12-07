@@ -90,7 +90,8 @@ export function parsePick(reply: string): Pick | null {
 /** plan/08: every run carries a budget limit (checklist 8.10). One short Haiku call costs well under a cent. */
 const HAIKU_BUDGET_USD = "0.05";
 
-/** One Haiku call through Claude Code on the plan. null on any failure or after the timeout: the rules then decide. */
+/** One Haiku call through Claude Code on the plan. null on any failure or after the timeout: the prompt then goes as typed
+ *  (ADR-0010). */
 export async function askHaiku(prompt: string, o: HaikuOptions = {}): Promise<Pick | null> {
   const cmd = [...(o.claude ?? ["claude"]), "-p", "--model", "haiku", "--effort", "low", "--max-budget-usd", HAIKU_BUDGET_USD,
     "--system-prompt", HAIKU_SYSTEM, ...ISOLATION];
@@ -186,14 +187,18 @@ export interface Ready {
   pass_through: boolean;
   /** Why: the gate's pass reason, "raw", "error", "already clear", "brief", "brief too long" (over the rewriter's
    *  4,000-character cap even after dropping the scout summary and pointers) or "rewrite refused" (the rewriter's
-   *  guard refused its own brief). In the last two the prompt and the developer's answers go as typed. */
-  reason: PassReason | "raw" | "error" | "already clear" | "brief" | "brief too long" | "rewrite refused";
+   *  guard refused its own brief). In the last two the prompt and the developer's answers go as typed. "unsure": the
+   *  rules were unsure and the Haiku call gave no usable answer, so the prompt goes as typed (checklist 4.8, ADR-0010). */
+  reason: PassReason | "raw" | "error" | "unsure" | "already clear" | "brief" | "brief too long" | "rewrite refused";
   /** The engine error that made this a pass-through, shown in one line (checklist 4.8). */
   error?: string;
+  /** An "unsure" pass-through's file and symbol mentions (rule facts), kept for the next prompt's `previous`. */
+  mentions?: { files: string[]; symbols: string[] };
   /** The prompt or the text sent looks like it holds a secret: send with a warning, log no text. */
   secret: boolean;
   classified: ClassifierResult | null;
-  /** null on a pass-through. `ask` set means: confirm with the developer first (decision.route.reason says why). */
+  /** null on a pass-through, except an "unsure" one, which carries the router's model choice only (ADR-0010). `ask` set
+   *  means: confirm with the developer first (decision.route.reason says why). */
   decision: Decision | null;
   added: Added[];
   /** Pointers or a scout summary the rewriter's guard kept out, for the review screen. */
@@ -235,6 +240,33 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       asked: false, latency_ms: ms(), ...extra,
     };
   };
+  // ADR-0010 fail-open: the typed prompt, on the model the router picks with the session's model as the hint. So the
+  // router's own rules apply: a named model, the risk floor, confirm before an upward switch (8.6), Fable's note, and
+  // allowed_models. The rules' guess decides no text, question, split, delegation or new session, and is not carried
+  // (a re-prepare could act on it); only its mentions are kept, for `previous`.
+  // ponytail: the floor reads the rules' risk, domain and type, so an unsure guess can only add Opus, never drop it; and
+  // with no classification on the Ready, keepModel offers "do not send" rather than "stay" when a switch is declined.
+  const unsure = (c: ClassifierResult): Ready => {
+    const hint = state.model ?? opts.config.default_tier;
+    const d = route(
+      {
+        classified: { ...c, tier_hint: hint, decided_by: "rules", second_type: null, output_kind: "code_change" },
+        session: { model: state.model, new_task: state.session_id === null, context_tokens: state.context_tokens },
+        requested: opts.requested ?? null,
+      },
+      opts.config,
+    );
+    const model = d.session_model;
+    const effort = model === state.model && state.effort ? state.effort : d.session_effort;
+    // Nothing forced (no named model, no floor or allowed-model change, no confirm): the router's reason would only name
+    // the guessed type, so say why it went as typed. Otherwise keep the router's reason, with its floor or Fable note.
+    // A named model counts only when it was used: one the floor refused on a session already above it leaves the
+    // router's downward-stay reason, which names the guessed type (round-4 review, M1).
+    const forced = d.ask || model !== hint || model === opts.requested;
+    const reason = forced ? d.route.reason : `As typed on ${model}: the rules were unsure and Haiku gave no answer.`;
+    const decision: Decision = { ...d, route: { ...d.route, effort, reason }, session_effort: effort, side: null };
+    return pass(prompt, "unsure", { model, effort, decision, mentions: { files: c.mentions.files, symbols: c.mentions.symbols } });
+  };
   try {
     if (opts.raw) return pass(prompt, "raw");
     const ctx: SessionContext = { last_reply: state.last_reply ?? undefined, previous: state.previous };
@@ -245,7 +277,9 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       c = d.classified;
       if (c.decided_by === "needs_model" && opts.haiku !== false) {
         const pick = await askHaiku(prompt, opts.haiku);
-        if (pick) c = classify(prompt, { ...ctx, ...pick });
+        // ADR-0010: no model answer means the prompt goes as typed, never a rewrite built on the rules' guess.
+        if (!pick) return unsure(c);
+        c = classify(prompt, { ...ctx, ...pick });
       }
     }
     const answers = opts.answers;
@@ -430,7 +464,7 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
     // 0 means unknown, which the router counts as large.
     context_tokens: lastContext ?? (onModel ? onModel.inputTokens + onModel.cacheReadInputTokens + onModel.cacheCreationInputTokens : 0),
     last_reply: res.text,
-    previous: p.classified ? { files: p.classified.mentions.files, symbols: p.classified.mentions.symbols } : state.previous,
+    previous: p.classified ? { files: p.classified.mentions.files, symbols: p.classified.mentions.symbols } : (p.mentions ?? state.previous),
   });
   const keepText = !opts.no_text && !p.secret; // a prompt that looks like it holds a secret is never logged
   const { prompt: _typed, ...classifier } = p.classified ?? { prompt: "" };
@@ -444,6 +478,7 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
     chars_added: Math.max(0, p.text.length - p.prompt.length),
     enhancer_latency_ms: p.latency_ms,
     pass_through: p.pass_through,
+    reason: p.reason,
     asked_question: p.asked,
     actual_cost_usd: Math.round((res.total - before.total) * 1e6) / 1e6,
     model_usage: turn_usage,

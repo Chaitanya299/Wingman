@@ -69,6 +69,20 @@ test("review keys: e edits the brief, o sends the original, a switches to automa
   expect(auto.outs.filter((o) => o.includes("[Enter] send"))).toHaveLength(1); // no second review screen
 });
 
+test("a named model, then an unsure prompt that shifts topic: sent as typed, never rebuilt from the rules' guess (ADR-0010)", async () => {
+  const failing = { claude: ["sh", "-c", 'cat >/dev/null; printf "not json"', "fake"], env, timeout_ms: 2000 };
+  const s = scripted(["/set model sonnet", CLEAR, "fix the login in src/auth.ts"]);
+  const events: DecisionLogEvent[] = [];
+  await runSession(s.io, opts(events, { mode: "auto", haiku: failing }));
+  const sent = s.sent();
+  expect(sent).toHaveLength(2);
+  expect(sent.map((t) => t.prompt)).toEqual([CLEAR, "fix the login in src/auth.ts"]); // both exactly as typed
+  expect(model(sent[1]!.argv)).toBe("opus"); // the risk floor still lifts the risky one
+  expect(events.map((e) => e.reason)).toEqual(["unsure", "unsure"]);
+  expect(s.all()).not.toContain("a few facts only you have");
+  expect(s.all()).not.toContain("model: picked per turn again");
+});
+
 test("automatic mode prints one line; a clear prompt says 'sent as written: already clear'", async () => {
   const s = scripted(["fix the login", "500 after submit", CLEAR]);
   await runSession(s.io, opts([], { mode: "auto" }));
