@@ -28,7 +28,14 @@
 // Built-in tools that act outside the run are denied (lead, after the smoke run's init event listed 26 tools; plan/10:
 // runs stay silent and contained): see OUTSIDE_TOOLS.
 //   bun run evals/replay.ts --snapshot   one line per repo in the set: HEAD, worktrees, refs, stashes, status (read-only)
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+//   bun run evals/replay.ts --summarize <dir> [<dir> ...] [--out <dir>]   one summary over staged passes (evals/CONTRACT.md)
+// Each replay records the Claude Code version (`<claude> --version`, run once at the start) in meta.json and summary.md,
+// each row the version its init event reports, and meta.json hashes of the prompt file, the cases tree and the harness.
+// --summarize refuses folders that differ in any of SAME_FIELDS, the same pass twice, and a pass with a row on another
+// version; such a pass is rerun whole.
+// Known limit: run()'s timeout (the 30 s one on --version included) cannot end a grandchild in its own process group
+// that keeps stdout open; the harness then waits for it.
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Subprocess } from 'bun'
@@ -361,6 +368,8 @@ export interface RunRow {
   other_models: string[]
   /** The main session answered on a model other than MODEL: a fallback (Jarvis's project settings list fallback models). */
   off_model: boolean
+  /** The Claude Code version the run's init event reports (null when it has none, e.g. a run that never started). */
+  claude_code_version: string | null
   startup_ms: number | null; wall_ms: number; duration_api_ms: number | null
   subtype: string | null; permission_denials: number; asked: boolean; session_id: string | null
   error?: string
@@ -420,7 +429,7 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
   const one = async ({ p, run: n }: { p: EvalPrompt; run: number }): Promise<RunRow> => {
     const base: RunRow = { id: p.id, run: n, task_type: p.task_type, status: 'ok', success: false, check_flaky: false,
       check_runs: 0, budget_usd: 0, strict_mcp: true, num_turns: null, total_cost_usd: 0, cache_read_tokens: 0, cache_write_tokens: 0,
-      input_tokens: 0, output_tokens: 0, models: [], other_models: [], off_model: false, startup_ms: null, wall_ms: 0, duration_api_ms: null, subtype: null,
+      input_tokens: 0, output_tokens: 0, models: [], other_models: [], off_model: false, claude_code_version: null, startup_ms: null, wall_ms: 0, duration_api_ms: null, subtype: null,
       permission_denials: 0, asked: false, session_id: null }
     if (live.stopping) return { ...base, status: 'interrupted' }
     if (state.limit) return { ...base, status: 'limit' }
@@ -482,7 +491,8 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
       const answer = result?.result ?? ''
       writeFileSync(answerFile, answer)
       const row: RunRow = { ...base, startup_ms: first === null ? null : Math.round(first), wall_ms: Math.round(wall),
-        off_model: mainModels(events).some((m) => m !== MODEL) }
+        off_model: mainModels(events).some((m) => m !== MODEL),
+        claude_code_version: events.find((e) => e?.type === 'system' && e.subtype === 'init')?.claude_code_version || null }
       if (result) {
         const t = usageTotals(result)
         Object.assign(row, { num_turns: result.num_turns ?? null, total_cost_usd: result.total_cost_usd ?? 0,
@@ -607,6 +617,8 @@ export function perRun(rows: RunRow[]) {
       startup_p50_ms: median(st), startup_p95_ms: pct(st, 0.95), wall_p50_ms: median(rs.map((r) => r.wall_ms)),
       asked: rs.filter((r) => r.asked).length, errors: rs.filter((r) => r.status !== 'ok').length,
       off_model: all.filter((r) => r.off_model).length,
+      // started with less than the full per-run budget, because the cap was nearly spent: more likely to stop early
+      low_budget: rs.filter((r) => r.budget_usd < PER_RUN_BUDGET_USD).length,
       flaky: all.filter((r) => r.check_flaky).map((r) => r.id),
       not_run: Object.fromEntries(NOT_RUN.map((s) => [s, all.filter((r) => r.status === s).length])),
     }
@@ -636,7 +648,8 @@ export function summaryMarkdown(rows: RunRow[]): string {
     (p.not_run.limit ? `, ${p.not_run.limit} stopped by the usage limit` : '') +
     (p.not_run.budget ? `, ${p.not_run.budget} not started (--max-cost-usd)` : '') +
     (p.not_run.setup_error ? `, ${p.not_run.setup_error} setup errors` : '') +
-    (p.not_run.interrupted ? `, ${p.not_run.interrupted} interrupted (stopped by a signal)` : ''))
+    (p.not_run.interrupted ? `, ${p.not_run.interrupted} interrupted (stopped by a signal)` : '') +
+    (p.low_budget ? `, ${p.low_budget} started with --max-budget-usd below $${PER_RUN_BUDGET_USD} (the cap was nearly spent)` : ''))
   return [head, sep, ...lines, '', ...notes, ''].join('\n')
 }
 
@@ -661,8 +674,140 @@ export function claudeCommand(s: string): string[] {
 }
 function arg(argv: string[], k: string, d?: string) { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d }
 
-/** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments, 3 stopped by a usage limit. */
+/** `<claude> --version`, once before any run, in the runs' own environment; null when it fails. */
+export async function claudeVersion(claude: string[]): Promise<string | null> {
+  try {
+    const r = await run([...claude, '--version'], { env: runEnv(process.env), timeoutMs: 30_000 })
+    return r.code === 0 && r.out.trim() ? r.out.trim() : null
+  } catch { return null }   // e.g. no such executable
+}
+
+/** The fields that make two run folders comparable (evals/CONTRACT.md). max_cost_usd is not one: each pass gets its
+ *  own cap; rows that started on less than the full per-run budget are flagged in the summary instead. */
+const SAME_FIELDS = ['model', 'effort', 'claude_version', 'args', 'jobs', 'prompts_hash', 'cases_hash', 'harness_hash'] as const
+const HASHED = new Set<string>(['args', 'prompts_hash', 'cases_hash', 'harness_hash'])   // compared, never printed
+const versionLine = (v: string) => `Claude Code version: ${v}`
+const JOBS_NOTE = '\nStart-up times overlap at -j above 1; compare start-up only from -j 1 runs.\n'
+/** Rows whose init event reports a version other than `<claude> --version` gave at the start (an update mid-pass). */
+export function versionMismatches(rows: RunRow[], version: string): number {
+  const v = version.trim().split(/\s+/)[0]   // "2.1.332 (Claude Code)" -> "2.1.332", as the init event writes it
+  return rows.filter((r) => r.claude_code_version != null && r.claude_code_version !== v).length
+}
+/** Rows that got a result but whose init event named no version (a renamed field would turn the check above off). */
+export function versionUnknown(rows: RunRow[]): number {
+  return rows.filter((r) => (r.subtype != null || r.num_turns != null) && r.claude_code_version == null).length
+}
+/** The single-folder summary's second line. Rows that never started are in neither count. */
+export const versionCheckLine = (rows: RunRow[], version: string) =>
+  `Rows whose init event reports another Claude Code version: ${versionMismatches(rows, version)}; ` +
+  `rows with a result but no version: ${versionUnknown(rows)}`
+
+const hash = (b: string | Uint8Array) => Bun.hash(b).toString(16)
+/** Bun.hash of a folder tree: sorted relative paths and each file's content (no text kept). Finder's .DS_Store and
+ *  Python bytecode (__pycache__/, *.pyc) are left out: they change without any change to the cases. */
+export function treeHash(dir: string): string {
+  if (!existsSync(dir)) return hash('')
+  const stray = (f: string) => f.split('/').some((p) => p === '.DS_Store' || p === '__pycache__') || f.endsWith('.pyc')
+  const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => !stray(f) && statSync(join(dir, f)).isFile()).sort()
+  return hash(files.map((f) => `${f}\0${hash(readFileSync(join(dir, f)))}`).join('\n'))
+}
+/** The harness: this file and the check helper it hands to every check. */
+export const harnessHash = () => hash(['replay.ts', 'copy-hidden.sh'].map((f) => hash(readFileSync(join(import.meta.dir, f)))).join(':'))
+
+/** One summary over run folders (staged passes). Throws, naming the field or file, when they cannot be combined. Each
+ *  folder's runs keep their own run numbers, shifted past the folders before it, so no two runs merge. */
+export function summarizeDirs(dirs: string[]): string {
+  for (const d of dirs) for (const f of ['meta.json', 'runs.jsonl']) if (!existsSync(join(d, f))) throw new Error(`${join(d, f)} is missing`)
+  const real = dirs.map((d) => realpathSync.native(d))   // case variants and symlinks too
+  real.forEach((r, i) => {
+    const j = real.indexOf(r)
+    if (j < i) throw new Error(`${dirs[j]} and ${dirs[i]} are the same folder`)
+  })
+  const metas = dirs.map((d) => JSON.parse(readFileSync(join(d, 'meta.json'), 'utf8')))
+  metas.forEach((m, i) => {
+    const missing = SAME_FIELDS.filter((k) => m[k] === undefined)
+    if (missing.length) throw new Error(`${join(dirs[i]!, 'meta.json')} has no ${missing.join(', ')} (written before they were recorded)`)
+  })
+  // A copied folder: the same pass under another name. A copy keeps both its stamp and its start time; two real passes
+  // can share a stamp (it is <pid>-<n>, and process ids are reused) but not a start time. With no stamp, the start time.
+  metas.forEach((m, i) => metas.slice(0, i).forEach((o, j) => {
+    const both = m.stamp !== undefined && o.stamp !== undefined
+    if ((!both || m.stamp === o.stamp) && m.started === o.started) {
+      throw new Error(`${dirs[j]} and ${dirs[i]} hold the same pass (same ${both ? 'stamp and started' : 'started'})`)
+    }
+  }))
+  for (const k of SAME_FIELDS) {
+    metas.forEach((m, i) => {
+      if (JSON.stringify(m[k]) !== JSON.stringify(metas[0][k])) {
+        throw new Error(`${k} differs: ${dirs[0]} and ${dirs[i]}` + (HASHED.has(k) ? '' : ` (${metas[0][k]} and ${m[k]})`))
+      }
+    })
+  }
+  const perDir = dirs.map((d) => readFileSync(join(d, 'runs.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as RunRow))
+  perDir.forEach((own, i) => {
+    const n = versionMismatches(own, metas[i].claude_version)
+    if (n) throw new Error(`${dirs[i]}: ${n} rows report a Claude Code version other than ${metas[i].claude_version}; rerun that pass whole`)
+    const withResult = own.filter((r) => r.subtype != null || r.num_turns != null).length
+    if (withResult && versionUnknown(own) === withResult) {
+      throw new Error(`${dirs[i]}: no row with a result reports a Claude Code version, so the mid-pass version check could not run`)
+    }
+  })
+  // The same prompts in every folder (a pass run with --ids would skew the per-run numbers): named by count and folder,
+  // with at most 5 ids each.
+  const ids = perDir.map((own) => new Set(own.map((r) => r.id)))
+  ids.forEach((set, i) => {
+    const only = (x: Set<string>, y: Set<string>, d: string) => {
+      const o = [...x].filter((id) => !y.has(id)).sort()
+      return o.length ? [`${o.length} only in ${d} (${o.slice(0, 5).join(', ')}${o.length > 5 ? ', ...' : ''})`] : []
+    }
+    const diff = [...only(ids[0]!, set, dirs[0]!), ...only(set, ids[0]!, dirs[i]!)]
+    if (diff.length) throw new Error(`row ids differ: ${diff.join('; ')}`)
+  })
+  const rows: RunRow[] = [], from: string[] = []
+  let offset = 0
+  for (const [i, d] of dirs.entries()) {
+    const own = perDir[i]!
+    for (const run of [...new Set(own.map((r) => r.run))].sort((a, b) => a - b)) {
+      from.push(`- run ${offset + run}: ${d} run ${run} (${own.filter((r) => r.run === run).length} rows)`)
+    }
+    rows.push(...own.map((r) => ({ ...r, run: offset + r.run })))
+    offset += Math.max(0, ...own.map((r) => r.run))
+  }
+  return [versionLine(metas[0].claude_version), `Model ${metas[0].model} at ${metas[0].effort}. Combined from ${dirs.length} folder(s):`,
+    ...from, '', summaryMarkdown(rows)].join('\n') + (metas[0].jobs > 1 ? JOBS_NOTE : '')
+}
+
+/** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments (or a claude command that does not answer
+ *  --version, or folders --summarize cannot combine), 3 stopped by a usage limit. */
 export async function main(argv: string[]) {
+  if (argv.includes('--summarize')) {
+    const dirs: string[] = []
+    let outArg: string | undefined
+    for (let i = 0; i < argv.length; i++) {   // every folder, wherever it stands; --out's value is not one
+      const a = argv[i]!
+      if (a === '--summarize') continue
+      if (a === '--out') { outArg = argv[++i]; continue }
+      if (a.startsWith('-')) { console.error(`--summarize takes run folders and --out only, not ${a}`); return 2 }
+      dirs.push(a)
+    }
+    if (!dirs.length) { console.error('--summarize needs at least one run folder'); return 2 }
+    if (outArg !== undefined) {   // never over another run folder's files, under any spelling of its path
+      const o = resolve(outArg)
+      const held = ['meta.json', 'runs.jsonl'].filter((f) => existsSync(join(o, f)))
+      if (held.length) { console.error(`--out ${outArg} holds ${held.join(' and ')}: pick a folder that is not a run folder`); return 2 }
+      if (existsSync(o) && dirs.some((d) => existsSync(d) && realpathSync.native(d) === realpathSync.native(o))) {
+        console.error(`--out ${outArg} is one of the folders`)
+        return 2
+      }
+    }
+    let md: string
+    try { md = summarizeDirs(dirs) } catch (e) { console.error(`--summarize: cannot combine: ${(e as Error).message}`); return 2 }
+    if (!outArg) { console.log(md); return 0 }
+    mkdirSync(resolve(outArg), { recursive: true })
+    writeFileSync(join(resolve(outArg), 'summary.md'), md)
+    console.log(`${md}\n-> ${join(resolve(outArg), 'summary.md')}`)
+    return 0
+  }
   const promptsPath = arg(argv, '--prompts', join(import.meta.dir, 'prompts.jsonl'))!
   const cases = resolve(arg(argv, '--cases', join(import.meta.dir, 'cases'))!)
   const wtArg = arg(argv, '--worktrees')
@@ -702,14 +847,21 @@ export async function main(argv: string[]) {
   const claude = claudeCommand(arg(argv, '--claude', 'claude')!)
   const runs = Number(arg(argv, '--runs', '3'))
   const jobs = Number(arg(argv, '-j', '1'))
+  const claude_version = await claudeVersion(claude)
+  if (!claude_version) {
+    console.error(`\`${claude.join(' ')} --version\` failed, so the runs would fail too; nothing was started`)
+    return 2
+  }
   const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp() }
   mkdirSync(out, { recursive: true })
-  writeFileSync(join(out, 'meta.json'), JSON.stringify({ prompts: prompts.length, runs, jobs, claude, model: MODEL, effort: EFFORT,
-    args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString() }, null, 2))
-  console.log(`${prompts.length} prompts x ${runs} runs -> ${out}`)
+  writeFileSync(join(out, 'meta.json'), JSON.stringify({ prompts: prompts.length, runs, jobs, claude, claude_version, model: MODEL,
+    effort: EFFORT, args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString(),
+    prompts_hash: hash(readFileSync(promptsPath)), cases_hash: treeHash(cases), harness_hash: harnessHash() }, null, 2))
+  console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs -> ${out}`)
   const rows = await replay(prompts, o)
   if (live.stopping) await live.stopped   // a signal: its worktrees are gone before they are counted
-  const md = summaryMarkdown(rows) + (jobs > 1 ? '\nStart-up times overlap at -j above 1; compare start-up only from -j 1 runs.\n' : '')
+  const md = `${versionLine(claude_version)}\n${versionCheckLine(rows, claude_version)}\n\n${summaryMarkdown(rows)}` +
+    (jobs > 1 ? JOBS_NOTE : '')
   writeFileSync(join(out, 'summary.md'), md)
   console.log(`\n${md}`)
   const repos = prompts.map((p) => p.repo)

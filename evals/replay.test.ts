@@ -1,12 +1,12 @@
 // evals/ tests: the replay harness end to end against fake-claude.ts in a throwaway git repo, plus the pure helpers.
 // Never starts the real claude and never touches ~/jarvis or another repo.
 import { afterAll, beforeAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addWorktree, asks, checkBaseline, childEnv, claudeArgs, DISALLOWED_TOOLS, leftoverWorktrees, loadPrompts, mainModels,
-  newStamp, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, worktreePath, main, parseStream, perRun, replay, runCheck,
+  newStamp, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, summarizeDirs, treeHash, versionCheckLine, worktreePath, main, parseStream, perRun, replay, runCheck,
   summaryMarkdown, usageTotals, type EvalPrompt, type RunRow } from './replay.ts'
 import { promptsFrom, scrub, stillSecret } from './extract.ts'
 
@@ -273,8 +273,172 @@ test('default --claude from a folder holding a claude/ folder runs the bare `cla
   expect(worktreeCount()).toBe(0)
 })
 
+const FAKE_VERSION = '0.0.0-fake (Claude Code)'
+const mainArgs = (name: string, out: string, ids = ['v']) => ['--prompts', promptsFile(`${name}.jsonl`, ids.map((id) => prompt(id, 'true'))),
+  '--cases', cases, '--worktrees', wt, '--claude', FAKE.join(' '), '--runs', '1', '--max-cost-usd', '10', '--out', out]
+const rowsOf = (dir: string) => readFileSync(join(dir, 'runs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as RunRow)
+
+test('the Claude Code version is asked once at the start and written to meta.json and summary.md', async () => {
+  const out = join(tmp, 'out-version')
+  expect(await main(mainArgs('version', out))).toBe(0)
+  const meta = JSON.parse(readFileSync(join(out, 'meta.json'), 'utf8'))
+  expect(meta.claude_version).toBe(FAKE_VERSION)
+  for (const k of ['prompts_hash', 'cases_hash', 'harness_hash']) expect(meta[k]).toMatch(/^[0-9a-f]+$/)   // hashes only
+  expect(rowsOf(out).map((r) => r.claude_code_version)).toEqual(['0.0.0-fake'])   // from the init event
+  // summary.md: the version and its row check on top, then the single-folder summary exactly as summaryMarkdown() writes it
+  expect(readFileSync(join(out, 'summary.md'), 'utf8')).toBe(`Claude Code version: ${FAKE_VERSION}\n` +
+    `Rows whose init event reports another Claude Code version: 0; rows with a result but no version: 0\n\n` +
+    `${summaryMarkdown(rowsOf(out))}`)
+})
+
+test('rows with a result but no version are counted, and a pass where none has one is refused', async () => {
+  const out = join(tmp, 'out-version-none')
+  expect(await main(mainArgs('version-none', out, ['n1', 'n2', 'n3']))).toBe(0)
+  const rows = rowsOf(out)
+  const blanked = rows.map((r, i) => (i === 0 ? { ...r, claude_code_version: null } : r))
+  const notRun = { ...rows[0]!, status: 'budget', subtype: null, num_turns: null, claude_code_version: null } as RunRow   // never started
+  expect(versionCheckLine([...blanked, notRun], FAKE_VERSION))
+    .toBe('Rows whose init event reports another Claude Code version: 0; rows with a result but no version: 1')
+  // one row without a version still combines; every row without one (a renamed or missing field) is refused
+  writeFileSync(join(out, 'runs.jsonl'), blanked.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  expect(summarizeDirs([out])).toContain('Combined from 1 folder(s)')
+  writeFileSync(join(out, 'runs.jsonl'), rows.map(({ claude_code_version: _, ...r }) => JSON.stringify(r)).join('\n') + '\n')
+  expect(() => summarizeDirs([out])).toThrow(`${out}: no row with a result reports a Claude Code version, so the mid-pass version check could not run`)
+  expect(await main(['--summarize', out])).toBe(2)
+})
+
+test('the cases hash ignores .DS_Store and Python bytecode, not a real change', () => {
+  const dir = join(tmp, 'tree')
+  mkdirSync(join(dir, 'c1', 'hidden'), { recursive: true })
+  writeFileSync(join(dir, 'c1', 'check.sh'), 'true\n')
+  const h = treeHash(dir)
+  writeFileSync(join(dir, '.DS_Store'), 'finder')
+  writeFileSync(join(dir, 'c1', '.DS_Store'), 'finder')
+  mkdirSync(join(dir, 'c1', '__pycache__'))
+  writeFileSync(join(dir, 'c1', '__pycache__', 'mod.cpython-311.pyc'), 'bytecode')
+  writeFileSync(join(dir, 'c1', 'hidden', 'old.pyc'), 'bytecode')
+  expect(treeHash(dir)).toBe(h)
+  writeFileSync(join(dir, 'c1', 'check.sh'), 'false\n')
+  expect(treeHash(dir)).not.toBe(h)
+})
+
+test('an update mid-pass: a row whose init event reports another version is counted, and --summarize refuses the pass', async () => {
+  const out = join(tmp, 'out-version-moved')
+  expect(await withFake({ FAKE_CLAUDE_INIT_VERSION: '0.0.1-fake' }, () => main(mainArgs('version-moved', out, ['m1', 'm2'])))).toBe(0)
+  expect(readFileSync(join(out, 'summary.md'), 'utf8')).toContain('Rows whose init event reports another Claude Code version: 2')
+  expect(() => summarizeDirs([out])).toThrow(`${out}: 2 rows report a Claude Code version other than ${FAKE_VERSION}; rerun that pass whole`)
+  expect(await main(['--summarize', out])).toBe(2)
+})
+
+test('a run that started on less than the full per-run budget is flagged in the summary', async () => {
+  const rows = await replay([prompt('lb', 'true')], opts('out-lb', { maxCostUsd: 3 }))
+  expect(rows.map((r) => [r.status, r.budget_usd])).toEqual([['ok', 3]])
+  expect(summaryMarkdown(rows)).toContain(', 1 started with --max-budget-usd below $5 (the cap was nearly spent)')
+  expect(summaryMarkdown([{ ...rows[0]!, budget_usd: 5 }])).not.toContain('below $5')
+})
+
+test('a claude command whose --version fails is refused before anything starts', async () => {
+  const out = join(tmp, 'out-version-fail')
+  expect(await withFake({ FAKE_CLAUDE_VERSION_FAIL: '1' }, () => main(mainArgs('version-fail', out)))).toBe(2)
+  const missing = join(tmp, 'out-version-missing')
+  const args = mainArgs('version-missing', missing)
+  args[args.indexOf('--claude') + 1] = join(tmp, 'no-such-dir', 'claude')
+  expect(await main(args)).toBe(2)
+  for (const d of [out, missing]) expect(existsSync(d)).toBe(false)   // no meta.json, no rows
+  expect(worktreeCount()).toBe(0)
+})
+
+test('--summarize: two staged passes become runs 1 and 2; a lone folder keeps its summary; mismatches are refused', async () => {
+  const [a, b] = [join(tmp, 'pass-a'), join(tmp, 'pass-b')]
+  expect(await main(mainArgs('pass-a', a, ['x', 'y']))).toBe(0)
+  expect(await withFake({ FAKE_CLAUDE_ANSWER: 'other' }, () => main(mainArgs('pass-b', b, ['x', 'y'])))).toBe(0)
+  const both = summarizeDirs([a, b])
+  expect(both.split('\n')[0]).toBe(`Claude Code version: ${FAKE_VERSION}`)
+  expect(both).toContain(`- run 1: ${a} run 1 (2 rows)`)
+  expect(both).toContain(`- run 2: ${b} run 1 (2 rows)`)
+  // both runs are kept, side by side: neither folder's run 1 overwrites or merges with the other's
+  expect(both).toContain(summaryMarkdown([...rowsOf(a), ...rowsOf(b).map((r) => ({ ...r, run: 2 }))]))
+  expect(both).toContain('| success rate | 1.000 | 1.000 | 1.000 | 0.000 |')
+  expect(both).toContain('- run 2: 2/2 passed')
+  // one folder: its own summary, unchanged
+  expect(summarizeDirs([a]).endsWith(summaryMarkdown(rowsOf(a)))).toBe(true)
+  // --out writes summary.md; an input folder is never overwritten
+  expect(await main(['--summarize', a, b, '--out', join(tmp, 'combined')])).toBe(0)
+  expect(readFileSync(join(tmp, 'combined', 'summary.md'), 'utf8')).toBe(both)
+  expect(await main(['--summarize', a, b, '--out', a])).toBe(2)
+  // each field that makes runs comparable, changed in a copy of b, is refused by name
+  for (const [k, v] of [['model', 'claude-sonnet-5-5'], ['effort', 'high'], ['claude_version', '9.9.9 (Claude Code)'],
+    ['args', ['-p']], ['jobs', 2], ['prompts_hash', 'f00'], ['cases_hash', 'f00'], ['harness_hash', 'f00']] as const) {
+    const c = join(tmp, `pass-c-${k}`)
+    mkdirSync(c, { recursive: true })
+    writeFileSync(join(c, 'runs.jsonl'), readFileSync(join(b, 'runs.jsonl')))
+    writeFileSync(join(c, 'meta.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(b, 'meta.json'), 'utf8')), [k]: v }))
+    expect(() => summarizeDirs([a, c])).toThrow(`${k} differs`)
+    expect(await main(['--summarize', a, c])).toBe(2)
+  }
+  // a folder from before the version was recorded, or one missing a file
+  const old = join(tmp, 'pass-old')
+  mkdirSync(old, { recursive: true })
+  writeFileSync(join(old, 'runs.jsonl'), readFileSync(join(b, 'runs.jsonl')))
+  const { claude_version: _, ...noVersion } = JSON.parse(readFileSync(join(b, 'meta.json'), 'utf8'))
+  writeFileSync(join(old, 'meta.json'), JSON.stringify(noVersion))
+  expect(() => summarizeDirs([a, old])).toThrow('has no claude_version (written before they were recorded)')
+  rmSync(join(old, 'runs.jsonl'))
+  expect(() => summarizeDirs([a, old])).toThrow(`${join(old, 'runs.jsonl')} is missing`)
+  rmSync(join(old, 'meta.json'))
+  expect(() => summarizeDirs([old])).toThrow(`${join(old, 'meta.json')} is missing`)
+  expect(await main(['--summarize'])).toBe(2)
+  expect(worktreeCount()).toBe(0)
+
+  // the same pass twice, or a copy of it, is refused
+  expect(() => summarizeDirs([a, a])).toThrow(`${a} and ${a} are the same folder`)
+  expect(await main(['--summarize', a, a])).toBe(2)
+  const copy = join(tmp, 'pass-a-copy')
+  cpSync(a, copy, { recursive: true })
+  expect(() => summarizeDirs([a, copy])).toThrow(`${a} and ${copy} hold the same pass (same stamp and started)`)
+  // two real passes that share a stamp (a reused process id) but not a start time combine
+  const twin = join(tmp, 'pass-b-twin')
+  cpSync(b, twin, { recursive: true })
+  const twinMeta = JSON.parse(readFileSync(join(twin, 'meta.json'), 'utf8'))
+  writeFileSync(join(twin, 'meta.json'), JSON.stringify({ ...twinMeta, stamp: JSON.parse(readFileSync(join(a, 'meta.json'), 'utf8')).stamp }))
+  expect(summarizeDirs([a, twin])).toContain('Combined from 2 folder(s)')
+  expect(await main(['--summarize', a, twin])).toBe(0)
+  const { stamp: _s, ...noStamp } = JSON.parse(readFileSync(join(copy, 'meta.json'), 'utf8'))
+  writeFileSync(join(copy, 'meta.json'), JSON.stringify(noStamp))
+  expect(() => summarizeDirs([copy, a])).toThrow(`${copy} and ${a} hold the same pass (same started)`)
+  // --out: never a run folder, under any spelling of its path; an existing summary-only folder may be rewritten
+  const before = readFileSync(join(a, 'summary.md'), 'utf8')
+  const link = join(tmp, 'pass-a-link')
+  symlinkSync(a, link)
+  const variant = join(tmp, 'PASS-A')
+  for (const o of [link, b, ...(existsSync(variant) ? [variant] : [])]) expect(await main(['--summarize', a, '--out', o])).toBe(2)
+  expect(readFileSync(join(a, 'summary.md'), 'utf8')).toBe(before)
+  expect(await main(['--summarize', a, b, '--out', join(tmp, 'combined')])).toBe(0)   // rewrites its own summary.md
+  // every folder is taken, also one after --out; any other flag is refused
+  const o2 = join(tmp, 'combined-2')
+  expect(await main(['--summarize', a, '--out', o2, b])).toBe(0)
+  expect(readFileSync(join(o2, 'summary.md'), 'utf8')).toBe(both)
+  const said: string[] = []
+  const err = console.error
+  console.error = (...m: unknown[]) => { said.push(m.join(' ')) }
+  try { expect(await main(['--summarize', a, b, '--runs', '3'])).toBe(2) } finally { console.error = err }
+  expect(said).toEqual(['--summarize takes run folders and --out only, not --runs'])   // named, not read as a folder
+})
+
+test('--summarize refuses folders whose row ids differ: a pass run with --ids on a subset', async () => {
+  const [full, part] = [join(tmp, 'ids-full'), join(tmp, 'ids-part')]
+  const ids = ['i1', 'i2', 'i3', 'i4', 'i5', 'i6', 'i7']
+  expect(await main(mainArgs('ids-full', full, ids))).toBe(0)
+  expect(await main([...mainArgs('ids-part', part, ids), '--ids', 'i1'])).toBe(0)
+  // the count and the folder are named, and no more than the first 5 ids
+  expect(() => summarizeDirs([full, part])).toThrow(`row ids differ: 6 only in ${full} (i2, i3, i4, i5, i6, ...)`)
+  expect(() => summarizeDirs([part, full])).toThrow(`row ids differ: 6 only in ${full} (i2, i3, i4, i5, i6, ...)`)
+  expect(await main(['--summarize', full, part])).toBe(2)
+  expect(worktreeCount()).toBe(0)
+})
+
 test('no home path in a tracked evals file (paths and plugin names are read at run time)', () => {
-  for (const f of ['replay.ts', 'replay.test.ts', 'fake-claude.ts', 'extract.ts', 'copy-hidden.sh']) {
+  for (const f of ['replay.ts', 'replay.test.ts', 'fake-claude.ts', 'extract.ts', 'copy-hidden.sh', 'CONTRACT.md']) {
     expect(readFileSync(join(import.meta.dir, f), 'utf8')).not.toContain(homedir())
   }
 })
