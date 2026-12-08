@@ -7,9 +7,9 @@ import { controlMessage } from '../engine/gate.ts'
 import { HAIKU_TIMEOUT_MS, loadConfig } from '../engine/pipeline.ts'
 import type { ModelReading, TaskType } from '../engine/types.ts'
 import {
-  asTyped, buildContext, checkContext, contextLine, failReason, flipRate, freeArms, labelOf, passThroughArm, readFrozen, readJsonl, runLive,
-  score, scoreMarkdown, textHash, v2Arm, V2_NOTE, weight, WORKFLOW_OF, WORKFLOWS, type ContextRow, type Frozen, type Label, type LiveArm, type Pred,
-  type Workflow,
+  asTyped, buildContext, checkConfirmed, checkContext, contextLine, controlCounts, failReason, flipRate, freeArms, heldoutMarkdown, labelOf,
+  loadHeldout, passThroughArm, predictsControl, readFrozen, readJsonl, runLive, score, scoreMarkdown, textHash, v2Arm, V2_NOTE, weight, WORKFLOW_OF, WORKFLOWS,
+  type ContextRow, type Frozen, type HeldoutRow, type Label, type LiveArm, type Pred, type Workflow,
 } from './classifier-eval.ts'
 import { childEnv, TASK_TYPES, type EvalPrompt } from './replay.ts'
 
@@ -254,7 +254,7 @@ test('a run refuses an --out folder that already holds a rows or calls file', as
   const dear = { PATH: process.env.PATH, REPLY: reply({ is_error: false, result: pick('feature'), total_cost_usd: 0.4 }) }
   await runLive('fake', fakeArm(dear), [row('a', VAGUE)], out, { claude: FAKE, timeout_ms: 4000 })
   const again = runLive('fake', fakeArm(PATH_ONLY), [row('a', VAGUE)], out, { claude: SLOW, timeout_ms: 300 })
-  await expect(again).rejects.toThrow('already holds 2 rows or calls file(s): use a new --out')
+  await expect(again).rejects.toThrow('already holds 2 rows, calls or held-out file(s): use a new --out')
   const onlySummary = join(tmp, 'summary-only')
   mkdirSync(onlySummary)
   writeFileSync(join(onlySummary, 'summary.md'), '')
@@ -517,7 +517,7 @@ test('the CLI: --build-context once from ~/.claude/projects, then --v2 writes th
   expect([ok.exitCode, ok.stdout.toString().trim().split('\n').at(-1)]).toEqual([0, `-> ${relative(ROOT, join(dir, 'o2', 'combined.md'))}`])
   // A refusal thrown from inside (a reused --out) names the folder relative to the repo too.
   expect(run(C, '--v2', '--out', join(inRuns, 'v2')).exitCode).toBe(0)
-  expect(cli('--v2', '--out', join(inRuns, 'v2'))).toEqual([2, `evals/runs/.test-${process.pid}/v2 already holds 2 rows or calls file(s): use a new --out`])
+  expect(cli('--v2', '--out', join(inRuns, 'v2'))).toEqual([2, `evals/runs/.test-${process.pid}/v2 already holds 2 rows, calls or held-out file(s): use a new --out`])
   const md = readFileSync(join(dir, 'o2', 'combined.md'), 'utf8')
   for (const line of ['# Classifier eval: four arms on the dev set (2 prompts)', ': 1 of 2 found, 0 of them first in their session; 1 with no context',
     '## v1 (frozen)', `## v2 (live, run 1)\n- ${V2_NOTE}\n- workflow right 1/2 (50%); sent as typed 1`, '- gate passes: command 1',
@@ -536,6 +536,150 @@ test('the CLI: --build-context once from ~/.claude/projects, then --v2 writes th
   }
   for (const f of ['combined.md', 'summary.md', 'rows.jsonl', 'rows-r2.jsonl', 'calls.jsonl']) {
     const t = readFileSync(join(dir, 'o2', f), 'utf8')
+    expect([f, t.includes('parseDate'), t.includes('made-up previous')]).toEqual([f, false, false])
+  }
+})
+
+// ---- The held-out set (step 6), on made-up rows ----
+
+/** A made-up held-out row: a task (type t) or, with t null, a control message; confirmed unless the test says not. */
+const hrow = (id: string, set: HeldoutRow['set'], text: string, t: TaskType | null, v2: Partial<HeldoutRow['v2']> = {}, o: Partial<HeldoutRow> = {}): HeldoutRow => ({
+  id, text, source_session: 's', repo: 'r', set, found_by: 'made_up', blind: false, confirmed: true, task_type: t,
+  v2: t ? { workflow: WORKFLOW_OF[t], ask: null, risk_high: false, second_job: null, continues_previous: false, control: false, ...v2 }
+    : { workflow: null, ask: null, risk_high: false, second_job: null, continues_previous: true, control: true, ...v2 },
+  ...o,
+})
+const HELD = [
+  hrow('r1', 'random', TEXT, 'tests'), hrow('r2', 'random', 'yes', null),
+  hrow('a1', 'ask', VAGUE, 'feature', { ask: { slot: 'value', question: 'a made-up question?' } }),
+  hrow('h1', 'high_risk', RISKY, 'bug_fix', { risk_high: true }, { seeded_rank: 0 }),
+  hrow('c1', 'control', 'continue', null), hrow('c2', 'control', 'ok', null), hrow('c3', 'control', 'run the made-up tests', 'tests'),
+]
+
+test('loadHeldout: classifier-only rows (no check, no commit); a row to confirm may be empty, a confirmed row must be labelled', () => {
+  const f = join(tmp, 'held.jsonl')
+  const blind = hrow('b1', 'random', VAGUE, null, { control: null, risk_high: null, continues_previous: null }, { blind: true, confirmed: false, task_type: null })
+  writeJsonl(f, [...HELD, blind])
+  expect(loadHeldout(f).map((r) => r.id)).toEqual(['r1', 'r2', 'a1', 'h1', 'c1', 'c2', 'c3', 'b1'])
+  expect(() => checkConfirmed(loadHeldout(f))).toThrow('1 of 8 held-out rows are not confirmed: the developer confirms every row before a held-out run')
+  const refused = (r: object) => { writeJsonl(f, [...HELD, r]); return () => loadHeldout(f) }
+  expect(refused({ ...blind, set: 'dev' })).toThrow('held-out row b1: unknown set dev')
+  expect(refused({ ...HELD[0], text: '' })).toThrow('held-out row r1: missing text')
+  expect(refused({ ...blind, id: 'r1' })).toThrow('duplicate held-out id r1')
+  expect(refused({ ...blind, occurrence: -1 })).toThrow('held-out row b1: occurrence must be a whole number')
+  expect(refused({ ...blind, confirmed: true })).toThrow('held-out row b1: control must be true or false')
+  expect(refused({ ...blind, confirmed: true, v2: { ...blind.v2, control: false } })).toThrow('held-out row b1: unknown task_type null')
+  expect(refused(hrow('b2', 'random', VAGUE, 'feature', { workflow: null }))).toThrow('held-out row b2: unknown workflow null')
+  expect(refused(hrow('b3', 'random', VAGUE, 'feature', { risk_high: null }))).toThrow('held-out row b3: risk_high must be true or false')
+  expect(refused(hrow('b4', 'random', VAGUE, 'feature', { second_job: { task_type: 'feature' } as never }))).toThrow('second_job must be null or a task_type and a relation')
+  expect(refused(hrow('b5', 'random', VAGUE, 'feature', { continues_previous: 'yes' as never }))).toThrow('held-out row b5: continues_previous must be true, false or null')
+  expect(refused(hrow('b6', 'random', VAGUE, 'feature', { ask: { question: 'a made-up question?' } as never }))).toThrow('held-out row b6: ask must be null or have a slot')
+  expect(refused(hrow('h9', 'high_risk', RISKY, 'bug_fix'))).toThrow('held-out row h9: a high_risk row needs its seeded_rank')
+  // A blind row stays empty until it is confirmed: a proposal in it would show in the skims.
+  expect(refused({ ...blind, task_type: 'feature' })).toThrow('held-out row b1: a blind row has a value before it is confirmed')
+  expect(refused({ ...blind, v2: { ...blind.v2, risk_high: false } })).toThrow('held-out row b1: a blind row has a value before it is confirmed')
+})
+
+test('held-out scoring: control precision and recall over every row, then one line per set, then every task row', () => {
+  // c1 passed as an ack (right), c2 classified (a missed control), c3 a short task passed as a reply (a false control),
+  // r1 passed as a paste (sent as typed, but not a control decision), h1 and a1 classified right.
+  const preds = new Map<string, Pred>([
+    ['r1', asTyped('pass_through', { pass_reason: 'paste' })], ['r2', asTyped('pass_through', { pass_reason: 'ack' })],
+    ['a1', P('feature', { ask: { slot: 'value' } })], ['h1', P('bug_fix', { risk_high: true })],
+    ['c1', asTyped('pass_through', { pass_reason: 'ack' })], ['c2', P('quick_edit')], ['c3', asTyped('pass_through', { pass_reason: 'reply' })],
+  ])
+  expect(controlCounts(HELD, preds)).toEqual({ tp: 2, fp: 1, fn: 1 })
+  const md = heldoutMarkdown('arm', HELD, preds)
+  for (const line of ['- control, over every row reached: control precision 2/3 (67%), recall 2/3 (67%)',
+    '- random (2 rows, 1 tasks): workflow right 0/1 (0%); ask precision 0/0 (-), recall 0/0 (-); high-risk recall 0/0 (-), false positives 0/1; control precision 1/1 (100%), recall 1/1 (100%)',
+    '- ask (1 rows, 1 tasks): workflow right 1/1 (100%); ask precision 1/1 (100%), recall 1/1 (100%)',
+    '- high_risk (1 rows, 1 tasks): workflow right 1/1 (100%); ask precision 0/0 (-), recall 0/0 (-); high-risk recall 1/1 (100%), false positives 0/0',
+    '- control (3 rows, 1 tasks): workflow right 0/1 (0%)', 'control precision 1/2 (50%), recall 1/2 (50%)',
+    '## arm: every task row\n- workflow right 2/4 (50%); sent as typed 2 (counted wrong)']) expect(md).toContain(line)
+  // Pass-through sends every row as typed: every control is caught, and every task is a false control.
+  const pass = heldoutMarkdown('pass-through', HELD, new Map(HELD.map((r) => [r.id, passThroughArm(r)])))
+  expect(pass).toContain('- control, over every row reached: control precision 3/7 (43%), recall 3/3 (100%)')
+  // A failed call sent as typed is fail-open, not a control decision; a secret is not one either.
+  expect(controlCounts([HELD[1]!], new Map([['r2', asTyped('unsure')]]))).toEqual({ tp: 0, fp: 0, fn: 1 })
+  expect(controlCounts([HELD[0]!], new Map([['r1', asTyped('pass_through', { pass_reason: 'secret' })]]))).toEqual({ tp: 0, fp: 0, fn: 0 })
+  for (const reason of ['secret', 'paste', 'too-long', 'image', 'ack'] as const) {
+    expect([reason, predictsControl(asTyped('pass_through', { pass_reason: reason }))]).toEqual([reason, reason === 'ack'])
+  }
+})
+
+test('held-out scoring: high-risk again with at most 3 rows per session, the first 3 in seeded order', () => {
+  const h = (id: string, session: string, rank: number) => hrow(id, 'high_risk', RISKY, 'bug_fix', { risk_high: true }, { source_session: session, seeded_rank: rank })
+  // Session s holds 4 rows; h4 is listed first but is 4th in seeded order, so the capped line leaves it out.
+  const rows = [h('h4', 's', 9), h('h1', 's', 0), h('h2', 's', 2), h('h3', 's', 5), h('h5', 't', 7)]
+  const md = heldoutMarkdown('arm', rows, new Map(rows.map((r) => [r.id, P('bug_fix', { risk_high: r.id !== 'h4' })])))
+  expect(md).toContain('- high_risk (5 rows, 5 tasks): workflow right 5/5 (100%); ask precision 0/0 (-), recall 0/0 (-); high-risk recall 4/5 (80%)')
+  expect(md).toContain('- high_risk, at most 3 rows per session (4 rows, 4 tasks): workflow right 4/4 (100%); ask precision 0/0 (-), recall 0/0 (-); high-risk recall 4/4 (100%)')
+})
+
+test('buildContext: `occurrence` picks which of a session\'s repeated messages the row is', () => {
+  const root = join(tmp, 'occ')
+  transcript(root, 'o', [user('first made-up task'), said('made-up reply one?'), user('yes'), said('made-up reply two'),
+    user('second made-up task'), said('made-up reply three?'), user('yes')])
+  const rows = [0, 1, 2].map((occurrence) => ({ id: `y${occurrence}`, text: 'yes', source_session: 'o', occurrence }))
+  expect(buildContext(rows, root).map((r) => [r.found, r.previous_prompt, r.last_reply])).toEqual([
+    [true, 'first made-up task', 'made-up reply one?'], [true, 'second made-up task', 'made-up reply three?'], [false, null, null]])
+})
+
+test('the CLI: --heldout refuses until every row is confirmed, logs each run and counts them, and scores per set; with --v2 too', () => {
+  const dir = join(tmp, 'cli-heldout')
+  const home = join(dir, 'home')
+  transcript(join(home, '.claude', 'projects'), 's', [user('a made-up previous prompt'), said('a made-up reply'), user(TEXT), said('done'), user('yes')])
+  const F = join(dir, 'held.jsonl'), C = join(inRuns, 'held-ctx.jsonl'), L = join(inRuns, 'held-runs.jsonl'), fake = join(dir, 'fake.sh')
+  mkdirSync(inRuns, { recursive: true })
+  writeJsonl(F, [hrow('r1', 'random', TEXT, 'tests'), hrow('c1', 'control', 'yes', null, {}, { confirmed: false })])
+  writeFileSync(fake, '#!/bin/sh\ncat >/dev/null; printf %s "$REPLY"\n')
+  chmodSync(fake, 0o755)
+  let replyNow = v2reply({ task_type: 'tests' })
+  const run = (...a: string[]) => {
+    // The test's own flags first: the CLI reads the first of a repeated flag.
+    const r = Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, 'classifier-eval.ts'), '--heldout', ...a, '--prompts', F,
+      '--context', C, '--log', L, '--claude', fake], { env: { PATH: process.env.PATH, HOME: home, REPLY: replyNow } })
+    return [r.exitCode, r.stderr.toString().trim(), r.stdout.toString()] as const
+  }
+  expect(run('--out', join(dir, 'o0')).slice(0, 2)).toEqual([2, '1 of 2 held-out rows are not confirmed: the developer confirms every row before a held-out run'])
+  expect(existsSync(L)).toBe(false)   // a refused run is not logged
+  writeJsonl(F, [hrow('r1', 'random', TEXT, 'tests'), hrow('c1', 'control', 'yes', null)])
+  expect(run('--log', notIgnored, '--out', join(dir, 'o0')).slice(0, 2)).toEqual([2, `${relative(ROOT, notIgnored)} is not git-ignored: keep the run log under evals/runs/`])
+  expect(run('--build-context').slice(0, 2)).toEqual([2, 'the held-out context is built once, with the set (step 6); --build-context is for the dev set'])
+  const [code, , stdout] = run('--out', join(dir, 'o1'))
+  expect(code).toBe(0)
+  expect(stdout).toContain('Held-out run 1 of this file (1 in the run log). The held-out set is run once per release.')
+  const md = readFileSync(join(dir, 'o1', 'heldout.md'), 'utf8')
+  for (const line of ['# Classifier eval: the held-out set (2 rows: random 1, ask 0, high_risk 0, control 1; 1 control messages)',
+    'rules-only and v1 (frozen): not scored here', '## pass-through: control, then per set', '- control, over every row reached: control precision 1/2 (50%), recall 1/1 (100%)',
+    '- random (1 rows, 1 tasks): workflow right 0/1 (0%)', '- control (1 rows, 0 tasks)']) expect(md).toContain(line)
+  // --v2 needs the context file; then every run is logged with its arms, and the count goes up.
+  expect(run('--v2', '--out', join(dir, 'o2')).slice(0, 2)).toEqual([2, `no evals/runs/.test-${process.pid}/held-ctx.jsonl: build it first with --build-context`])
+  writeJsonl(C, buildContext(loadHeldout(F), join(home, '.claude', 'projects')))
+  const v2run = run('--v2', '--out', join(dir, 'o3'))
+  expect([v2run[0], v2run[2].includes('Held-out run 2 of this file (2 in the run log)')]).toEqual([0, true])
+  const v2md = readFileSync(join(dir, 'o3', 'heldout.md'), 'utf8')
+  for (const line of ['## v2 (live, run 1): control, then per set', '- control, over every row reached: control precision 1/1 (100%), recall 1/1 (100%)',
+    `## v2 (live, run 1)\n- ${V2_NOTE}\n- workflow right 1/1 (100%)`, ': 2 of 2 found']) expect(v2md).toContain(line)
+  expect(readJsonl<{ arms: string[] }>(L).map((l) => l.arms)).toEqual([['pass-through'], ['pass-through', 'v2']])
+  // A used --out is refused before the run is logged: a pass-through report (o1) or a v2 run's rows (o3).
+  expect(run('--out', join(dir, 'o1')).slice(0, 2)).toEqual([2, `${join(dir, 'o1')} already holds 1 rows, calls or held-out file(s): use a new --out`])
+  expect(run('--v2', '--out', join(dir, 'o3'))[0]).toBe(2)
+  // A context edited since the build is refused before any call.
+  const ctx = readJsonl<ContextRow>(C)
+  writeJsonl(C, ctx.map((r, i) => (i ? r : { ...r, previous_prompt: 'an edited made-up prompt' })))
+  expect(run('--v2', '--out', join(dir, 'o4')).slice(0, 2)).toEqual([2, 'the context file: 1 row(s) changed since the build'])
+  writeJsonl(C, ctx)
+  expect(readJsonl(L).length).toBe(2)
+  // The stop rule fires in run 1 (the first call costs over the limit): v2 is scored over the 1 row it reached.
+  replyNow = reply({ subtype: 'success', is_error: false, result: '', structured_output: reading({ task_type: 'tests' }), total_cost_usd: 2 })
+  expect(run('--v2', '--out', join(dir, 'o5'))[0]).toBe(0)
+  const stopped = readFileSync(join(dir, 'o5', 'heldout.md'), 'utf8')
+  for (const line of ['## v2 (live, run 1): control, then per set', '- control, over every row reached: control precision 0/0 (-), recall 0/0 (-)', '- control (0 rows, 0 tasks)',
+    'Stopped after 1 run(s), 1 of 2 rows in the last: the recorded cost passed $1.']) expect(stopped).toContain(line)
+  expect(readJsonl(L).length).toBe(3)
+  for (const f of [join(dir, 'o1', 'heldout.md'), join(dir, 'o3', 'heldout.md'), join(dir, 'o3', 'rows.jsonl'), L]) {
+    const t = readFileSync(f, 'utf8')
     expect([f, t.includes('parseDate'), t.includes('made-up previous')]).toEqual([f, false, false])
   }
 })

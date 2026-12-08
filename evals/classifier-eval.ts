@@ -2,8 +2,9 @@
 //   bun run evals/classifier-eval.ts [--out <dir>]          the free arms on the dev set: pass-through, rules-only, v1 frozen
 //   bun run evals/classifier-eval.ts --build-context        each prompt's previous turn, read once from its source session
 //   bun run evals/classifier-eval.ts --v2 [--runs N] [--timeout-ms N]   the v2 arm live (one Haiku call a prompt), then all four arms
+//   bun run evals/classifier-eval.ts --heldout [--v2 ...]   the locked held-out set (step 6), once every row is confirmed
 // Options: --prompts evals/prompts.jsonl, --out evals/runs/classifier-<stamp>, --frozen FROZEN_V1, --frozen-rules FROZEN_RULES,
-// --context CONTEXT, --claude <command> (default claude).
+// --context CONTEXT, --claude <command> (default claude); with --heldout, --prompts HELDOUT, --context HELDOUT_CONTEXT, --log HELDOUT_LOG.
 // Every arm gives the v2 output shape (Pred) for every prompt, and score() judges them all alike against the labels
 // (task_type and the v2 columns). A live arm (runLive) makes each call through a small wrapper (this file with --wrap)
 // that copies the call's cost and a coded failure reason, and nothing of the prompt or the reply, to a log. Output is
@@ -83,13 +84,15 @@ export function labelOf(p: EvalPrompt): Label {
 // ---- The arms ----
 
 /** The floor any classifier must beat: every prompt as typed. */
-export const passThroughArm = (_p: EvalPrompt): Pred => asTyped('pass_through')
+export const passThroughArm = (_p: Row): Pred => asTyped('pass_through')
 
 // v1 and rules-only are read only from their frozen files. The code that made them (v1's rule scoring and its Haiku type
 // call, the v2-shape mapping with v1's risk rule, the freeze options and the live v1 arm) was removed before step 4
 // deleted v1 from engine/. Both files can be remade from the git tag classifier-v1: there, `--freeze-v1` remakes the v1
 // file, and the rules-only file is `{ id, hash: textHash(text), pred: rulesArm(prompt) }` per prompt with the tag's exports.
 
+/** What every arm reads of a prompt: a dev row (EvalPrompt) or a held-out row. */
+export type Row = { id: string; text: string }
 /** A prompt's text, hashed: ties a frozen prediction to the text it was made from. */
 export const textHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16)
 export interface Frozen { id: string; hash: string; pred: Pred }
@@ -101,7 +104,7 @@ const sameIds = (a: string[], b: string[], what: string) => {
 export const readJsonl = <T>(path: string): T[] => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
 export const readFrozen = (path: string) => readJsonl<Frozen>(path)
 /** Rows tied to prompt texts by hash, refused unless they cover exactly these prompts with the same texts. */
-function checkHashed<T extends { id: string; hash: string }>(prompts: EvalPrompt[], rows: T[], what: string, since: string): Map<string, T> {
+function checkHashed<T extends { id: string; hash: string }>(prompts: Row[], rows: T[], what: string, since: string): Map<string, T> {
   sameIds(prompts.map((p) => p.id), rows.map((f) => f.id), what)
   const by = new Map(rows.map((f) => [f.id, f]))
   const changed = prompts.filter((p) => by.get(p.id)!.hash !== textHash(p.text)).length
@@ -150,14 +153,18 @@ function sessionTurns(file: string): Turn[] {
   return turns
 }
 
+/** A row the context is built for. `occurrence`: which match of the text in its session (0, the first, by default), for
+ *  a short message such as "yes" that a session holds more than once. */
+export type ContextFor = { id: string; text: string; source_session: string; occurrence?: number }
 /** Each prompt's previous turn from its source session under `root`, read only: the typed prompt before it and the end
  *  of Claude's last reply, scrubbed, then cut to the classifier's own caps. No session or no match: empty context. */
-export function buildContext(prompts: EvalPrompt[], root = join(homedir(), '.claude', 'projects')): ContextRow[] {
+export function buildContext(prompts: ContextFor[], root = join(homedir(), '.claude', 'projects')): ContextRow[] {
   const folders = existsSync(root) ? readdirSync(root) : []
   return prompts.map((p) => {
     const file = folders.map((f) => join(root, f, `${p.source_session}.jsonl`)).find((f) => existsSync(f))
     const turns = file ? sessionTurns(file) : []
-    const i = turns.findIndex((t) => t.kind === 'user' && t.text === p.text)
+    let seen = -1
+    const i = turns.findIndex((t) => t.kind === 'user' && t.text === p.text && ++seen === (p.occurrence ?? 0))
     let previous: string | null = null, reply: string | null = null
     for (let j = i - 1; i > 0 && j >= 0; j--) {
       const t = turns[j]!
@@ -169,7 +176,7 @@ export function buildContext(prompts: EvalPrompt[], root = join(homedir(), '.cla
   })
 }
 /** The context file, refused unless it covers exactly these prompts, with the same texts, as it was built. */
-export function checkContext(prompts: EvalPrompt[], rows: ContextRow[]): Map<string, ContextRow> {
+export function checkContext(prompts: Row[], rows: ContextRow[]): Map<string, ContextRow> {
   const by = checkHashed(prompts, rows, 'the context file', 'build')
   const edited = rows.filter((r) => r.context_hash !== contextHash(r.previous_prompt, r.last_reply)).length
   if (edited) throw new Error(`the context file: ${edited} row(s) changed since the build`)
@@ -380,7 +387,7 @@ export function freeArms(prompts: EvalPrompt[], v1Rows: Frozen[], rulesRows: Fro
 
 /** A live arm: one classifier call for one prompt, made with `o.claude` (Claude Code, wrapped so the call's cost is
  *  logged). It spawns that command itself, with childEnv, and kills it after `o.timeout_ms`. null: no usable answer. */
-export type LiveArm = (p: EvalPrompt, o: { claude: string[]; timeout_ms: number }) => Promise<Pred | null>
+export type LiveArm = (p: Row, o: { claude: string[]; timeout_ms: number }) => Promise<Pred | null>
 /** One row of a live run: ids and predictions only. */
 export interface LiveRow { id: string; pred: Pred; outcome: 'ok' | 'timeout' | 'error'; ms: number; cost_usd: number | null }
 export interface LiveOptions {
@@ -390,6 +397,8 @@ export interface LiveOptions {
   runs?: number
   /** One line for the summary, under the arm's heading. */
   note?: string
+  /** The labels run 1 is scored against. Default: each prompt's own (a dev row); the held-out set passes its task rows'. */
+  labels?: Label[]
 }
 
 /** One call's command: this file as a wrapper around `claude`. --no-env-file: a .env in the working folder never
@@ -402,7 +411,7 @@ function loggedCalls(log: string): Logged[] {
   return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Logged) : []
 }
 
-async function liveRow(arm: LiveArm, p: EvalPrompt, log: string, o: LiveOptions): Promise<LiveRow> {
+async function liveRow(arm: LiveArm, p: Row, log: string, o: LiveOptions): Promise<LiveRow> {
   const t0 = performance.now()
   const pred = await arm(p, { claude: wrapped(log, p.id, o.claude ?? ['claude']), timeout_ms: o.timeout_ms })
   const ms = Math.round(performance.now() - t0)
@@ -414,12 +423,17 @@ async function liveRow(arm: LiveArm, p: EvalPrompt, log: string, o: LiveOptions)
   return { id: p.id, pred: pred ?? asTyped('no_answer'), outcome, ms, cost_usd: logged?.cost_usd ?? null }
 }
 
+/** Refuses a used output folder: an old call log (costs, failures) would mix into the run's rows, and a held-out
+ *  report would be overwritten. The held-out CLI checks this before it logs a run. */
+export function checkOut(out: string) {
+  const old = existsSync(out) ? readdirSync(out).filter((f) => /^((rows|calls).*\.jsonl|heldout\.md)$/.test(f)) : []
+  if (old.length) throw new Error(`${out} already holds ${old.length} rows, calls or held-out file(s): use a new --out`)
+}
+
 /** A live arm on all prompts, `runs` times, one call at a time, with the stop rules (over all runs). Rows are written
  *  as they finish: run 1 to rows.jsonl and calls.jsonl, run k to rows-r<k>.jsonl and calls-r<k>.jsonl. */
-export async function runLive(name: string, arm: LiveArm, prompts: EvalPrompt[], out: string, o: LiveOptions) {
-  // A reused folder would mix an old call log (costs, failures) into this run's rows.
-  const old = existsSync(out) ? readdirSync(out).filter((f) => /^(rows|calls).*\.jsonl$/.test(f)) : []
-  if (old.length) throw new Error(`${out} already holds ${old.length} rows or calls file(s): use a new --out`)
+export async function runLive(name: string, arm: LiveArm, prompts: Row[], out: string, o: LiveOptions) {
+  checkOut(out)
   mkdirSync(out, { recursive: true })
   const all: LiveRow[][] = []
   let fails = 0, cost = 0, stopped: string | null = null
@@ -438,7 +452,7 @@ export async function runLive(name: string, arm: LiveArm, prompts: EvalPrompt[],
     }
   }
   const rows = all[0]!
-  const labels = prompts.filter((p) => rows.some((r) => r.id === p.id)).map(labelOf)
+  const labels = (o.labels ?? (prompts as EvalPrompt[]).map(labelOf)).filter((l) => rows.some((r) => r.id === l.id))
   const called = rows.filter((r) => r.pred.sent_as_typed !== 'pass_through')
   const live: Live = { ms: called.map((r) => r.ms), timeouts: called.filter((r) => r.outcome === 'timeout').length }
   const costs = rows.map((r) => r.cost_usd).filter((c): c is number => c !== null)
@@ -451,6 +465,113 @@ export async function runLive(name: string, arm: LiveArm, prompts: EvalPrompt[],
     (stopped ? `\nStopped after ${all.length} run(s), ${all.at(-1)!.length} of ${prompts.length} rows in the last: ${stopped}.\n` : '')
   writeFileSync(join(out, 'summary.md'), md)
   return { rows, all, flips, stopped, md }
+}
+
+// ---- The held-out set (step 6): locked, never tuned on, run once per release ----
+
+/** The held-out rows and their previous turns (git-ignored: both hold prompt text), and the log of its runs. */
+export const HELDOUT = join(import.meta.dir, 'set', 'heldout.jsonl')
+export const HELDOUT_CONTEXT = join(import.meta.dir, 'set', 'heldout-context.jsonl')
+export const HELDOUT_LOG = join(import.meta.dir, 'runs', 'heldout-runs.jsonl')
+export const HELDOUT_SETS = ['random', 'ask', 'high_risk', 'control'] as const
+/** A held-out row: classifier-only, so no check and no commit. `set` is the set it was drawn for and `found_by` the
+ *  signal that found it; v2.control true means not a task (sent as typed), and then the task fields stay empty. */
+export interface HeldoutRow extends Row {
+  source_session: string; repo: string; occurrence?: number
+  set: (typeof HELDOUT_SETS)[number]; found_by: string; blind: boolean; confirmed: boolean
+  /** high_risk rows: the position in the seeded order the set was read in (the capped line keeps the first 3 per session). */
+  seeded_rank?: number
+  task_type: TaskType | null
+  v2: { workflow: Workflow | null; ask: { slot: string; question?: string } | null; risk_high: boolean | null
+    second_job: { task_type: TaskType; relation: string } | null; continues_previous: boolean | null; control: boolean | null }
+}
+const isBool = (v: unknown) => typeof v === 'boolean'
+const oneOf = (xs: readonly unknown[], v: unknown) => xs.includes(v)
+/** The held-out file, checked. A row still to confirm may have empty labels; a confirmed row must have them all. */
+export function loadHeldout(path: string): HeldoutRow[] {
+  const rows = readJsonl<HeldoutRow>(path)
+  const ids = new Set<string>()
+  for (const r of rows) {
+    const bad = (why: string) => new Error(`held-out row ${r.id ?? '?'}: ${why}`)
+    for (const k of ['id', 'text', 'source_session', 'repo', 'found_by'] as const) if (typeof r[k] !== 'string' || !r[k]) throw bad(`missing ${k}`)
+    if (!oneOf(HELDOUT_SETS, r.set)) throw bad(`unknown set ${r.set}`)
+    if (!isBool(r.blind) || !isBool(r.confirmed)) throw bad('blind and confirmed must be true or false')
+    if (r.occurrence !== undefined && !(Number.isInteger(r.occurrence) && r.occurrence >= 0)) throw bad('occurrence must be a whole number')
+    if (r.set === 'high_risk' && !(Number.isInteger(r.seeded_rank) && r.seeded_rank! >= 0)) throw bad('a high_risk row needs its seeded_rank')
+    if (ids.has(r.id)) throw new Error(`duplicate held-out id ${r.id}`)
+    ids.add(r.id)
+    // A blind row stays empty until the developer fills and confirms it: no proposal may reach the skims.
+    if (r.blind && !r.confirmed && (r.task_type != null || Object.values(r.v2 ?? {}).some((x) => x != null))) throw bad('a blind row has a value before it is confirmed')
+    if (!r.confirmed) continue
+    const v = r.v2
+    if (!v || !isBool(v.control)) throw bad('control must be true or false')
+    if (v.control) continue
+    if (!oneOf(TASK_TYPES, r.task_type)) throw bad(`unknown task_type ${r.task_type}`)
+    if (!oneOf(WORKFLOWS, v.workflow)) throw bad(`unknown workflow ${v.workflow}`)
+    if (!isBool(v.risk_high)) throw bad('risk_high must be true or false')
+    if (v.ask !== null && typeof v.ask?.slot !== 'string') throw bad('ask must be null or have a slot')
+    if (v.second_job !== null && !(oneOf(TASK_TYPES, v.second_job?.task_type) && typeof v.second_job?.relation === 'string')) {
+      throw bad('second_job must be null or a task_type and a relation')
+    }
+    if (v.continues_previous !== null && !isBool(v.continues_previous)) throw bad('continues_previous must be true, false or null')
+  }
+  return rows
+}
+/** Refuses the set while any row waits for the developer: the held-out labels are confirmed before any arm sees them. */
+export function checkConfirmed(rows: HeldoutRow[]) {
+  const open = rows.filter((r) => !r.confirmed).length
+  if (open) throw new Error(`${open} of ${rows.length} held-out rows are not confirmed: the developer confirms every row before a held-out run`)
+}
+/** A confirmed task row's label, as score() reads it. Control rows have none: they are scored by controlCounts(). */
+const heldoutLabel = (r: HeldoutRow): Label => ({
+  id: r.id, task_type: r.task_type!, workflow: r.v2.workflow!, ask: r.v2.ask ? { slot: r.v2.ask.slot } : null, risk_high: r.v2.risk_high!,
+  second_job: r.v2.second_job, continues_previous: r.v2.continues_previous,
+})
+export const heldoutLabels = (rows: HeldoutRow[]) => rows.filter((r) => !r.v2.control).map(heldoutLabel)
+/** Gate passes for a reason other than control: a secret, a paste, a long prompt or an image is sent as typed, but the
+ *  gate did not judge it a control message. */
+const NOT_CONTROL = new Set<PassReason>(['secret', 'paste', 'too-long', 'image'])
+/** The arm sent the row as a control message: a gate pass for a control reason, or (pass-through) everything as typed.
+ *  A failed call sent as typed ("unsure", "error") is fail-open, not a control decision. */
+export const predictsControl = (p: Pred) => p.sent_as_typed === 'pass_through' && !(p.pass_reason && NOT_CONTROL.has(p.pass_reason))
+export function controlCounts(rows: HeldoutRow[], preds: Map<string, Pred>) {
+  const c = { tp: 0, fp: 0, fn: 0 }
+  for (const r of rows) {
+    const p = preds.get(r.id)
+    if (!p) throw new Error(`no prediction for ${r.id}`)
+    const want = r.v2.control === true, got = predictsControl(p)
+    if (want && got) c.tp++; else if (got) c.fp++; else if (want) c.fn++
+  }
+  return c
+}
+/** One arm on the held-out set: control over every row reached (a stopped run scores fewer), one line per set (each launch target reads from its own
+ *  set), high-risk again with at most 3 rows per session (the first 3 in seeded order), then every metric over all task
+ *  rows (`whole`: a live run's own summary of them, with its latency). */
+export function heldoutMarkdown(arm: string, rows: HeldoutRow[], preds: Map<string, Pred>, whole?: string): string {
+  const control = (c: ReturnType<typeof controlCounts>) => `control precision ${rate(c.tp, c.tp + c.fp)}, recall ${rate(c.tp, c.tp + c.fn)}`
+  const line = (name: string, rs: HeldoutRow[]) => {
+    const s = score(arm, heldoutLabels(rs), preds)
+    const floor = s.floor && typeof s.floor !== 'string' ? `; floor applied recall ${rate(s.floor.tp, s.floor.tp + s.floor.fn)}, false positives ${frac(s.floor.fp, s.floor.negatives)}` : ''
+    return `- ${name} (${rs.length} rows, ${s.n} tasks): workflow right ${rate(s.workflow.right, s.n)}; ` +
+      `ask precision ${rate(s.ask.tp, s.ask.tp + s.ask.fp)}, recall ${rate(s.ask.tp, s.ask.tp + s.ask.fn)}; ` +
+      `high-risk recall ${rate(s.risk.tp, s.risk.tp + s.risk.fn)}, false positives ${frac(s.risk.fp, s.risk.negatives)}${floor}; ${control(controlCounts(rs, preds))}`
+  }
+  const perSession = new Map<string, number>()
+  const capped = rows.filter((r) => r.set === 'high_risk').sort((a, b) => a.seeded_rank! - b.seeded_rank!)
+    .filter((r) => perSession.set(r.source_session, (perSession.get(r.source_session) ?? 0) + 1).get(r.source_session)! <= 3)
+  const perSet = HELDOUT_SETS.flatMap((set) => [line(set, rows.filter((r) => r.set === set)),
+    ...(set === 'high_risk' ? [line('high_risk, at most 3 rows per session', capped)] : [])])
+  return [`## ${arm}: control, then per set`, `- control, over every row reached: ${control(controlCounts(rows, preds))}`, ...perSet, '',
+    whole ?? scoreMarkdown(score(`${arm}: every task row`, heldoutLabels(rows), preds))].join('\n')
+}
+/** Appends one run to the held-out run log (ids of nothing: the time, the file's hash, the arms, the output folder) and
+ *  says how many runs the log holds, of this file and in all. */
+export function logHeldoutRun(log: string, file: string, entry: { arms: string[]; out: string }) {
+  const file_hash = textHash(readFileSync(file, 'utf8'))
+  const past = existsSync(log) ? readJsonl<{ file_hash: string }>(log) : []
+  mkdirSync(dirname(log), { recursive: true })
+  appendFileSync(log, JSON.stringify({ at: new Date().toISOString(), file_hash, ...entry }) + '\n')
+  return { this_file: past.filter((p) => p.file_hash === file_hash).length + 1, all: past.length + 1 }
 }
 
 /** --wrap <log> <id> <command...>: runs the command with this process's stdin and stdout, then logs the call's cost. */
@@ -483,15 +604,54 @@ if (import.meta.main) {
     const show = (p: string) => relative(ROOT, p)
     const refuse = (why: string) => { console.error(why.replaceAll(ROOT + sep, '')); process.exit(2) }
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
-    const out = resolve(arg('--out', join(import.meta.dir, 'runs', `classifier-${stamp}`)))
+    const heldout = argv.includes('--heldout')
+    const out = resolve(arg('--out', join(import.meta.dir, 'runs', `classifier-${heldout ? 'heldout-' : ''}${stamp}`)))
     const v1Path = resolve(arg('--frozen', FROZEN_V1))
     const rulesPath = resolve(arg('--frozen-rules', FROZEN_RULES))
-    const ctxPath = resolve(arg('--context', CONTEXT))
+    const ctxPath = resolve(arg('--context', heldout ? HELDOUT_CONTEXT : CONTEXT))
+    const ignored = (p: string) => Bun.spawnSync(['git', '-C', ROOT, 'check-ignore', '-q', p]).exitCode === 0
+    /** The v2 arm's options, refused before any call: the context file, --runs and --timeout-ms. */
+    const v2Options = (): LiveOptions => {
+      if (!existsSync(ctxPath)) refuse(`no ${show(ctxPath)}: build it first with --build-context`)
+      const runs = Number(arg('--runs', '1'))
+      if (!Number.isInteger(runs) || runs < 1) refuse('--runs takes a whole number from 1')
+      // Step 5b: a longer limit measures the call's real latency. The pipeline's own limit stays HAIKU_TIMEOUT_MS.
+      const timeout_ms = Number(arg('--timeout-ms', String(HAIKU_TIMEOUT_MS)))
+      if (!Number.isInteger(timeout_ms) || timeout_ms < 1000 || timeout_ms > 30000) refuse('--timeout-ms takes a whole number from 1000 to 30000')
+      return { claude: arg('--claude', 'claude').split(' '), timeout_ms, runs, note: V2_NOTE }
+    }
     try {
       // The context holds previous turns: it may live only where git ignores it (the default is under evals/runs/).
       const usesContext = argv.includes('--build-context') || argv.includes('--v2')
-      if (usesContext && Bun.spawnSync(['git', '-C', ROOT, 'check-ignore', '-q', ctxPath]).exitCode !== 0) {
-        refuse(`${show(ctxPath)} is not git-ignored: keep the context under evals/runs/`)
+      if (usesContext && !ignored(ctxPath)) refuse(`${show(ctxPath)} is not git-ignored: keep the context under evals/runs/`)
+      if (heldout) {
+        // Step 6: the locked set. Every row confirmed first; every run logged, so "once per release" can be seen.
+        if (argv.includes('--build-context')) refuse('the held-out context is built once, with the set (step 6); --build-context is for the dev set')
+        const file = resolve(arg('--prompts', HELDOUT))
+        const rows = loadHeldout(file)
+        checkConfirmed(rows)
+        const log = resolve(arg('--log', HELDOUT_LOG))
+        if (!ignored(log)) refuse(`${show(log)} is not git-ignored: keep the run log under evals/runs/`)
+        const v2 = argv.includes('--v2') ? { o: v2Options(), ctxRows: readJsonl<ContextRow>(ctxPath) } : null
+        const arm = v2 ? v2Arm(await loadConfig(), checkContext(rows, v2.ctxRows)) : null
+        checkOut(out)   // a refused or reused --out is never logged
+        const n = logHeldoutRun(log, file, { arms: ['pass-through', ...(v2 ? ['v2'] : [])], out: show(out) })
+        const sets = HELDOUT_SETS.map((s) => `${s} ${rows.filter((r) => r.set === s).length}`).join(', ')
+        const parts = [`# Classifier eval: the held-out set (${rows.length} rows: ${sets}; ${rows.filter((r) => r.v2.control).length} control messages)`, '',
+          `Held-out run ${n.this_file} of this file (${n.all} in the run log). The held-out set is run once per release.`,
+          'rules-only and v1 (frozen): not scored here; their files are frozen on the dev set only (remake them from the git tag classifier-v1).', '',
+          heldoutMarkdown('pass-through', rows, new Map(rows.map((r) => [r.id, passThroughArm(r)])))]
+        if (v2 && arm) {
+          const live = await runLive('v2', arm, rows, out, { ...v2.o, labels: heldoutLabels(rows) })
+          // Scored over the rows run 1 reached: a stop rule may end it early (live.md ends with the stopped line).
+          const reached = rows.filter((r) => live.rows.some((x) => x.id === r.id))
+          parts.push(contextLine(v2.ctxRows), '', heldoutMarkdown('v2 (live, run 1)', reached, new Map(live.rows.map((r) => [r.id, r.pred])), live.md))
+        }
+        const md = parts.join('\n')
+        mkdirSync(out, { recursive: true })
+        writeFileSync(join(out, 'heldout.md'), md)
+        console.log(`${md}\n-> ${show(join(out, 'heldout.md'))}`)
+        process.exit(0)
       }
       const prompts = loadPrompts(arg('--prompts', join(import.meta.dir, 'prompts.jsonl')))
       if (argv.includes('--build-context')) {
@@ -507,15 +667,10 @@ if (import.meta.main) {
       const [v1Rows, rulesRows] = [readFrozen(v1Path), readFrozen(rulesPath)]
       let { md } = freeArms(prompts, v1Rows, rulesRows)   // also checks both frozen files before any paid call
       if (argv.includes('--v2')) {
-        if (!existsSync(ctxPath)) refuse(`no ${show(ctxPath)}: build it first with --build-context`)
-        const runs = Number(arg('--runs', '1'))
-        if (!Number.isInteger(runs) || runs < 1) refuse('--runs takes a whole number from 1')
-        // Step 5b: a longer limit measures the call's real latency. The pipeline's own limit stays HAIKU_TIMEOUT_MS.
-        const timeout_ms = Number(arg('--timeout-ms', String(HAIKU_TIMEOUT_MS)))
-        if (!Number.isInteger(timeout_ms) || timeout_ms < 1000 || timeout_ms > 30000) refuse('--timeout-ms takes a whole number from 1000 to 30000')
+        const o = v2Options()
         const ctxRows = readJsonl<ContextRow>(ctxPath)
         const arm = v2Arm(await loadConfig(), checkContext(prompts, ctxRows))
-        const live = await runLive('v2', arm, prompts, out, { claude: arg('--claude', 'claude').split(' '), timeout_ms, runs, note: V2_NOTE })
+        const live = await runLive('v2', arm, prompts, out, o)
         md = freeArms(prompts, v1Rows, rulesRows, { md: live.md, context: contextLine(ctxRows) }).md
         writeFileSync(join(out, 'combined.md'), md)
         console.log(`${md}\n-> ${show(join(out, 'combined.md'))}`)

@@ -27,6 +27,7 @@ const SECRET_RES = [
   /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{6,}/g,
   /(?<![A-Za-z0-9])(password|passwd|pwd|passcode|token|secret|api[_-]?key|access[_-]?key|auth)(\s*[:=]\s*|\s+is\s+)["']?[^\s"',;]{6,}/gi,   // DB_PASSWORD=, GITHUB_TOKEN= too
+  /([?&#](?:sk|key|token|secret|password|auth|sig|signature|access_token))(=)(?!\[REDACTED\])[^&#\s"'<>()[\]]+/gi,   // credentials in a URL's query: ?sk=, &token=
   /\b[A-Fa-f0-9]{32,}\b/g,                 // long hex: keys, hashes
   /\b[A-Za-z0-9+/_-]{40,}={0,2}(?![\w/.-])/g, // long base64-ish blobs; paths and long identifiers are kept below
 ]
@@ -85,6 +86,7 @@ export function promptsFrom(lines: string[], folder: string, file: string): Cand
     if (gate({ text, origin: { kind: 'composer' } })) continue       // commands, ! commands, tags, acks, option picks
     if (text.startsWith('This session is being continued from a previous conversation')) continue   // compaction summary
     if (text.startsWith('Background (from the session that started this one)')) continue        // a start_session brief Claude wrote
+    if (text.startsWith('[Request interrupted by user')) continue                                // Claude Code's marker for an interrupt
     const messages = [{ role: 'assistant', text: lastAssistant }]   // lastAssistantText() reads .text
     if (rewriteSkip({ text, origin: { kind: 'composer' } }, messages, { forced: true }) === 'reply') continue
     const words = text.split(/\s+/).filter(Boolean).length

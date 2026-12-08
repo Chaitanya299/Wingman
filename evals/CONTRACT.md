@@ -225,7 +225,7 @@ Drafted on 7 December 2026 (classifier v2 step 3), before v2 is built. Every num
     - A long prompt is still classified, for the model choice and the floor, as `prepare()` does.
   - **What is scored.** Workflow, ask and high risk are `combine()`'s. The fine type, the second job and "continues" are the model's own reading: config trusts no type yet, so `combine()` keeps none.
 
-Step 5 runs these arms on the 65 dev set only. The held-out run waits for step 6, which builds and locks the held-out set.
+Step 5 runs these arms on the 65 dev set only. **The held-out set (step 6)** is `evals/set/heldout.jsonl`, git-ignored like its context file `evals/set/heldout-context.jsonl`: classifier-only rows from a random draw and the targeted ask, high-risk and control sets, each with its `set`, the `found_by` signal and the developer's labels, including `control` (not a task, so sent as typed). `--heldout` refuses while any row has `confirmed: false`, appends every run to `evals/runs/heldout-runs.jsonl` and prints how many it holds, scores control precision and recall (a gate pass for a control reason counts; a secret, paste, long-prompt or image pass and a failed call do not) with one line per set, and is run once per release, never tuned on.
 
 The script reports these metrics:
 

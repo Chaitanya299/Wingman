@@ -146,6 +146,20 @@ test('scrub removes secrets and keeps paths and names', () => {
   }
 })
 
+test('scrub removes credentials in a URL query, in any case', () => {
+  // made-up values; the older key=value rule also takes the rest of the URL after token, secret, password and auth
+  for (const k of ['sk', 'key', 'token', 'secret', 'password', 'auth', 'sig', 'signature', 'access_token', 'SK', 'Token']) {
+    const s = scrub(`open https://example.com/a/b?x=1&${k}=q7Mq24RVZnxBS9&y=2#z`)
+    expect([k, s.startsWith(`open https://example.com/a/b?x=1&${k}=[REDACTED]`), s.includes('q7Mq24RVZnxBS9'), stillSecret(s)]).toEqual([k, true, false, false])
+  }
+  // The value stops at the next parameter: later parameters are kept (keys the older rule leaves to this one).
+  for (const k of ['sk', 'key', 'sig', 'signature', 'Sig']) {
+    expect(scrub(`open https://example.com/a?${k}=q7Mq24RVZnxBS9&y=2&z=3#f`)).toBe(`open https://example.com/a?${k}=[REDACTED]&y=2&z=3#f`)
+  }
+  expect(scrub('see https://example.com/share/abc?sk=q71Mq24RVZnxBSii#64b2f191 now')).toBe('see https://example.com/share/abc?sk=[REDACTED]#64b2f191 now')
+  expect(scrub('see https://example.com/doc?monkey=banana&skip=1')).toBe('see https://example.com/doc?monkey=banana&skip=1')
+})
+
 test('promptsFrom keeps typed prompts only', () => {
   const u = (content: unknown, extra = {}) => JSON.stringify({ type: 'user', sessionId: 's1', cwd: '/r', timestamp: 't', message: { content }, ...extra })
   const lines = [
@@ -158,6 +172,13 @@ test('promptsFrom keeps typed prompts only', () => {
     u('sidechain prompt that is long enough', { isSidechain: true }),
     u('a headless run prompt that is long enough', { entrypoint: 'sdk-cli' }),
   ]
+  expect(promptsFrom(lines, 'f', 'x.jsonl').map((r) => r.text)).toEqual(['fix the wake word test in tests/test_wakeword.py'])
+})
+
+test('promptsFrom skips what the developer never typed: side-session briefs and interrupt markers', () => {
+  const u = (content: string) => JSON.stringify({ type: 'user', sessionId: 's1', cwd: '/r', timestamp: 't', message: { content } })
+  const lines = ['Background (from the session that started this one): build the thing we discussed',
+    '[Request interrupted by user for tool use]', '[Request interrupted by user]', 'fix the wake word test in tests/test_wakeword.py'].map(u)
   expect(promptsFrom(lines, 'f', 'x.jsonl').map((r) => r.text)).toEqual(['fix the wake word test in tests/test_wakeword.py'])
 })
 
