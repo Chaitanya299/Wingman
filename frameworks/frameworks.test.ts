@@ -1,30 +1,29 @@
-// frameworks/frameworks.test.ts: one input and its expected brief per framework (full rewrite, no modifiers).
-// ClassifierResults are hand-written: the classifier is built in parallel (P1-1).
+// frameworks/frameworks.test.ts: one input and its expected brief per framework ("brief" policy, no modifiers), the
+// same with no task type, and the templates' shape. ClassifierResults are hand-written; every prompt is made up.
 import { expect, test } from "bun:test";
 import { rewrite, TEMPLATES, type RewriteInput } from "../engine/rewriter.ts";
 import { ASK } from "./slots.ts";
-import type { ClassifierResult } from "../engine/types.ts";
+import type { AskSlot, ClassifierResult, Framework, OutputKind, Workflow } from "../engine/types.ts";
 
 const cr = (o: Partial<ClassifierResult>): ClassifierResult => ({
   prompt: "",
-  clarity_score: 1,
-  gate: "full_rewrite",
+  workflow: "change",
   task_type: "bug_fix",
-  second_type: null,
+  second_job: null,
+  ask: null,
+  policy: "brief",
   framework: "RISEN",
   size: "small",
-  risk: "low",
-  ambiguity: "clear",
+  risk_high: false,
   context_need: "named_files",
   output_kind: "code_change",
   domain: "backend",
-  confidence: 0.9,
-  decided_by: "rules",
-  missing: [],
   mentions: { files: [], symbols: [], has_check: false },
   modifiers: [],
   tier_hint: "sonnet",
   topic_shift: false,
+  long: false,
+  reading: { workflow: "change", task_type: null, ask: null, second_job: null, size: "small", risk_high: false, continues_previous: false },
   ...o,
 });
 
@@ -37,10 +36,10 @@ function brief(input: RewriteInput): string {
 }
 
 test("RISEN: the plan's login example, after one question", () => {
-  const result = cr({ prompt: "fix the login bug", missing: ["symptom", "done_check", "scope"] });
+  const result = cr({ prompt: "fix the login bug", ask: { slot: "symptom", question: "What happens when the login fails?" } });
   expect(rewrite({ result })).toEqual({
     kind: "ask",
-    questions: [{ slot: "symptom", q: "What goes wrong, and when? Paste the error if there is one." }],
+    questions: [{ slot: "symptom", q: "What happens when the login fails?" }],
     interview: false,
   });
   expect(
@@ -58,36 +57,44 @@ test("RISEN: the plan's login example, after one question", () => {
     <pointers>src/auth/ src/auth/session.ts:42</pointers>
     <workflow>Reproduce with a failing test first, then fix the root cause.</workflow>
     <done_when>The new test and \`npm test -- auth\` pass. Show the output.</done_when>
-    <out_of_scope>Refactors and dependency changes.</out_of_scope>
   </brief>
 </request>`);
 });
 
-test("RTF: a codebase question gets pointers and an answer format", () => {
+test("RTF: a codebase question gets pointers and an answer format, with or without a type", () => {
   const result = cr({
     prompt: "where do we decide which model a turn runs on?",
+    workflow: "question",
     task_type: "codebase_question",
     framework: "RTF",
     output_kind: "answer",
-    missing: ["target"],
   });
-  expect(brief({ result, pointers: ["engine/router/"] })).toBe(`<request>
+  const expected = `<request>
   <original>where do we decide which model a turn runs on?</original>
   <brief framework="RTF">
     <role>Backend engineer working in this repo.</role>
     <pointers>engine/router/</pointers>
     <output>Answer with file and line references. Do not change any code.</output>
   </brief>
-</request>`);
+</request>`;
+  expect(brief({ result, pointers: ["engine/router/"] })).toBe(expected);
+  expect(brief({ result: { ...result, task_type: null }, pointers: ["engine/router/"] })).toBe(expected);
 });
 
-test("CRISPE: a design decision compares options before choosing", () => {
+test("RTF: a review with no type gets the review format", () => {
+  const result = cr({ prompt: "look over my diff before I merge", workflow: "review", task_type: null, framework: "RTF", output_kind: "answer" });
+  expect(brief({ result })).toContain(
+    "<output>Report only real problems: bugs, security holes and broken requirements, each with file, line and why. Skip style. Do not change any code.</output>",
+  );
+});
+
+test("CRISPE: a design decision compares options; the developer's options replace the generic line", () => {
   const result = cr({
     prompt: "should the ledger be sqlite or a jsonl file",
-    task_type: "design_decision",
+    workflow: "decide_plan",
+    task_type: null,
     framework: "CRISPE",
-    output_kind: "answer",
-    missing: ["scope"],
+    output_kind: "plan",
   });
   expect(brief({ result })).toBe(`<request>
   <original>should the ledger be sqlite or a jsonl file</original>
@@ -96,18 +103,22 @@ test("CRISPE: a design decision compares options before choosing", () => {
     <options>Compare two or three approaches that fit this codebase, with their trade-offs, then recommend one and say why. Do not change any code yet.</options>
   </brief>
 </request>`);
+  expect(brief({ result, answers: { options: "sqlite with WAL, or one jsonl file per day" } })).toContain(
+    "<options>sqlite with WAL, or one jsonl file per day</options>",
+  );
 });
 
 test("CO-STAR: writing asks who reads it, then uses the answer", () => {
   const result = cr({
     prompt: "write release notes for this sprint",
-    task_type: "writing",
+    workflow: "write",
+    task_type: null,
     framework: "CO-STAR",
     output_kind: "document",
     domain: "docs",
-    missing: ["audience", "done_check"],
+    ask: { slot: "audience", question: "Who are the release notes for?" },
   });
-  expect(rewrite({ result })).toMatchObject({ kind: "ask", questions: [{ slot: "audience" }] });
+  expect(rewrite({ result })).toMatchObject({ kind: "ask", questions: [{ slot: "audience", q: "Who are the release notes for?" }] });
   const answers = { audience: "people who use the wingman command; they should know what changed and how to try it" };
   expect(brief({ result, answers })).toBe(`<request>
   <original>write release notes for this sprint</original>
@@ -120,32 +131,30 @@ test("CO-STAR: writing asks who reads it, then uses the answer", () => {
 </request>`);
 });
 
-test("Investigate: cause unknown, so hypotheses before a fix", () => {
-  const result = cr({
-    prompt: "the export sometimes hangs and I have no idea why",
-    task_type: "debug",
-    framework: "Investigate",
-    missing: ["done_check", "scope"],
-  });
-  expect(brief({ result })).toBe(`<request>
+test("Investigate: cause unknown, so hypotheses before a fix; with no type, the debug wording", () => {
+  const result = cr({ prompt: "the export sometimes hangs and I have no idea why", workflow: "diagnose", framework: "Investigate" });
+  const expected = `<request>
   <original>the export sometimes hangs and I have no idea why</original>
   <brief framework="Investigate">
     <role>Backend engineer working in this repo.</role>
+    <reproduce>export a report with more than 10,000 rows</reproduce>
     <hypotheses>List the likely causes and the evidence that would confirm or rule out each, then check them before changing code.</hypotheses>
     <workflow>The fix targets the confirmed cause and comes with a test that fails without it.</workflow>
     <done_when>The new test and the existing tests pass. Show the output.</done_when>
-    <out_of_scope>Refactors and dependency changes.</out_of_scope>
   </brief>
-</request>`);
+</request>`;
+  const answers = { repro: "export a report with more than 10,000 rows" };
+  expect(brief({ result: { ...result, task_type: "debug" }, answers })).toBe(expected);
+  expect(brief({ result: { ...result, task_type: null }, answers })).toBe(expected);
 });
 
 test("Investigate: a why-question gets the cause, not a fix", () => {
   const result = cr({
     prompt: "why is the startup so slow?",
+    workflow: "diagnose",
     task_type: "performance",
     framework: "Investigate",
     output_kind: "answer",
-    missing: ["target"],
   });
   expect(brief({ result })).toBe(`<request>
   <original>why is the startup so slow?</original>
@@ -157,43 +166,25 @@ test("Investigate: a why-question gets the cause, not a fix", () => {
 </request>`);
 });
 
-test("Spec: acceptance criteria come from the developer, never invented", () => {
-  const result = cr({
-    prompt: "add CSV export to the report page",
-    task_type: "feature",
-    framework: "Spec",
-    domain: "frontend",
-    missing: ["done_check", "scope"],
-  });
-  expect(rewrite({ result })).toEqual({
-    kind: "ask",
-    questions: [{ slot: "acceptance", q: "What must be true when this is done? List the cases that must work." }],
-    interview: false,
-  });
-  const answers = { acceptance: "the Export button downloads the rows on screen as report.csv, with a header row" };
-  expect(brief({ result, answers, example_file: "src/report/exportJson.ts", checks: ["npm test -- report"] })).toBe(`<request>
+test("Spec: a feature gets the pattern to copy, tests and a check; acceptance only ever from the prompt", () => {
+  const result = cr({ prompt: "add CSV export to the report page", task_type: "feature", framework: "Spec", domain: "frontend" });
+  expect(brief({ result, example_file: "src/report/exportJson.ts", checks: ["npm test -- report"] })).toBe(`<request>
   <original>add CSV export to the report page</original>
   <brief framework="Spec">
     <role>Frontend engineer working in this repo.</role>
-    <acceptance>the Export button downloads the rows on screen as report.csv, with a header row</acceptance>
     <example>Follow the pattern in \`src/report/exportJson.ts\`.</example>
     <workflow>Add tests for the new behaviour along with the code.</workflow>
     <done_when>The new tests and \`npm test -- report\` pass. Show the output.</done_when>
-    <out_of_scope>Unrelated refactors.</out_of_scope>
   </brief>
 </request>`);
-});
-
-test("Spec: a skipped question leaves acceptance out and does not ask again", () => {
-  const result = cr({ prompt: "add CSV export to the report page", task_type: "feature", framework: "Spec", missing: ["done_check"] });
-  const out = rewrite({ result, answers: { acceptance: "" } });
-  expect(out.kind).toBe("brief");
-  expect(out.kind === "brief" && out.added.map((a) => a.tag)).toEqual(["workflow", "done_when", "role"]);
+  // A value only the developer knows prints under its own name.
+  expect(brief({ result, answers: { value: "comma-separated, UTF-8 with a BOM" } })).toContain("<value>comma-separated, UTF-8 with a BOM</value>");
 });
 
 test("Teach: explanation first, then an example from this repo", () => {
   const result = cr({
     prompt: "what is a cache breakpoint and why does switching models lose it?",
+    workflow: "question",
     task_type: "concept_question",
     framework: "Teach",
     output_kind: "answer",
@@ -210,13 +201,12 @@ test("Teach: explanation first, then an example from this repo", () => {
 test("Plan: a numbered plan, no code yet", () => {
   const result = cr({
     prompt: "break the context manager into steps we can build this week",
+    workflow: "decide_plan",
     task_type: "planning",
     framework: "Plan",
     output_kind: "plan",
-    missing: ["scope"],
   });
-  const pointers = ["docs/sprint4/plan/07-context-manager.md"];
-  expect(brief({ result, pointers })).toBe(`<request>
+  expect(brief({ result, pointers: ["docs/sprint4/plan/07-context-manager.md"] })).toBe(`<request>
   <original>break the context manager into steps we can build this week</original>
   <brief framework="Plan">
     <role>Backend engineer working in this repo.</role>
@@ -227,33 +217,69 @@ test("Plan: a numbered plan, no code yet", () => {
 });
 
 test("Plan: a migration plans, then goes one step at a time", () => {
-  const result = cr({
-    prompt: "migrate the config loader from yaml to toml",
-    task_type: "migration",
-    framework: "Plan",
-    missing: ["done_check", "scope"],
-  });
+  const result = cr({ prompt: "migrate the config loader from yaml to toml", task_type: "migration", framework: "Plan" });
   expect(brief({ result, checks: ["bun test config"] })).toBe(`<request>
   <original>migrate the config loader from yaml to toml</original>
   <brief framework="Plan">
     <role>Backend engineer working in this repo.</role>
     <plan>Start with a numbered plan (order, dependencies, a check per step, risks), then do one step at a time, keeping the code working.</plan>
     <done_when>\`bun test config\` passes after each step. Show the output.</done_when>
-    <out_of_scope>Feature changes during the migration.</out_of_scope>
   </brief>
 </request>`);
 });
 
-test("every template opens a goal on a missing action, and every slot that opens on a fact can ask about it", () => {
-  for (const t of Object.values(TEMPLATES)) {
-    const tags = t.slots.map((s) => s.tag);
-    expect(t.slots.find((s) => s.tag === "goal")?.when).toEqual(["action"]);
-    expect(new Set(tags).size).toBe(tags.length);
-    for (const s of t.slots) for (const f of s.when ?? []) expect(s.ask ?? ASK[f]).toBeString();
+test("RISEN: a change with no type keeps a generic check and no type-specific steps", () => {
+  const result = cr({ prompt: "make the sidebar collapsible", task_type: null, domain: "frontend" });
+  expect(brief({ result, checks: ["npm test"] })).toBe(`<request>
+  <original>make the sidebar collapsible</original>
+  <brief framework="RISEN">
+    <role>Frontend engineer working in this repo.</role>
+    <done_when>\`npm test\` passes. Show the output.</done_when>
+  </brief>
+</request>`);
+});
+
+// What each workflow's prompt asks for when task_type is null (the classifier's workflow outputs).
+const OUTPUT: Record<Workflow, OutputKind> = {
+  change: "code_change",
+  diagnose: "code_change",
+  question: "answer",
+  decide_plan: "plan",
+  review: "answer",
+  write: "document",
+};
+
+test("a null task_type works through every template, under every workflow, and passes the guard", () => {
+  for (const framework of Object.keys(TEMPLATES) as Framework[]) {
+    for (const [workflow, output_kind] of Object.entries(OUTPUT) as [Workflow, OutputKind][]) {
+      const result = cr({ prompt: "tidy up the report module", workflow, task_type: null, framework, output_kind });
+      const out = rewrite({ result, pointers: ["src/report/"], checks: ["npm test"] });
+      expect(out.kind).toBe("brief");
+      expect(out.kind === "brief" && out.text).toContain(`<brief framework="${framework}">`);
+      expect(out.kind === "brief" && out.text).toContain("<pointers>src/report/</pointers>");
+    }
   }
 });
 
-test("every fact the classifier can list opens a slot in some template (ASK is typed over all of MissingFact)", () => {
-  const read = new Set(Object.values(TEMPLATES).flatMap((t) => t.slots.flatMap((s) => s.when ?? [])));
-  for (const fact of Object.keys(ASK)) expect(read.has(fact as keyof typeof ASK)).toBe(true);
+test("no brief adds a limit the developer didn't type: scope stays as typed (ADR-0010)", () => {
+  const types = Object.keys(TEMPLATES).flatMap((f) =>
+    ["quick_edit", "bug_fix", "debug", "performance", "feature", "ui_change", "refactor", "migration", "tests", "devops_config", null].map(
+      (task_type) => [f as Framework, task_type as ClassifierResult["task_type"]] as const,
+    ),
+  );
+  for (const [framework, task_type] of types) {
+    const out = rewrite({ result: cr({ prompt: "tidy up the report module", framework, task_type }), checks: ["npm test"] });
+    expect(out.kind === "brief" ? out.text : out.kind).not.toContain("out_of_scope");
+  }
+});
+
+test("templates: unique tags; every answer slot has a template question; each slot but value has a home", () => {
+  const taken = new Set<AskSlot>();
+  for (const t of Object.values(TEMPLATES)) {
+    const tags = t.slots.map((s) => s.tag);
+    expect(new Set(tags).size).toBe(tags.length);
+    for (const s of t.slots) for (const k of s.when ?? []) taken.add(k);
+  }
+  // `value` has no template slot on purpose: it prints under its own name in any brief.
+  expect([...taken].sort()).toEqual((Object.keys(ASK) as AskSlot[]).filter((k) => k !== "value").sort());
 });

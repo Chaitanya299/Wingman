@@ -1,4 +1,5 @@
-// engine/gate.test.ts: control messages are sent as written and never reach the classifier (plan/06, The gate).
+// engine/gate.test.ts: control messages are sent as written and never reach the classifier (plan/06, The gate);
+// everything else gets layer 1's facts (ADR-0010). Every prompt here is made up.
 import { expect, test } from "bun:test";
 import { controlMessage, decide, type PassReason } from "./gate.ts";
 
@@ -85,13 +86,61 @@ test("the interface can pass its own command list", () => {
   expect(controlMessage("/budget 2")?.reason).toBe("command");
 });
 
-test("decide: a secret passes through and is never classified", () => {
-  const d = decide(`use ${FAKE_KEY} for the test client`);
-  expect(d).toEqual({ pass_through: { reason: "secret", text: `use ${FAKE_KEY} for the test client` } });
-  expect("classified" in d).toBe(false);
+// ---- decide(): layer 1 of classifier v2 (ADR-0010) ----
+
+const LONG = "add retries to the uploader and log each attempt in src/upload.ts, ".repeat(30); // over 1,800 characters
+
+test("decide: every control message passes exactly as controlMessage says; a long prompt gets facts", () => {
+  for (const [prompt, lastReply, want] of CASES) {
+    const d = decide(prompt, { last_reply: lastReply });
+    if (want === null || want === "too-long") expect("facts" in d && d.facts.long).toBe(want === "too-long");
+    else expect(d).toEqual({ pass_through: controlMessage(prompt, { last_reply: lastReply })! });
+  }
 });
 
-test("decide: an ordinary prompt is classified", () => {
-  const d = decide("fix the login");
-  expect("classified" in d && d.classified.task_type).toBe("bug_fix");
+test("decide: an ordinary prompt gets layer 1's facts", () => {
+  const d = decide("fix the login in src/auth.ts");
+  expect(d).toEqual({
+    facts: {
+      mentions: { files: ["src/auth.ts"], symbols: [], has_check: false },
+      risk_keywords: true,
+      context_need: "named_files",
+      domain: "backend",
+      command: false,
+      two_actions: false,
+      long: false,
+    },
+  });
+});
+
+test("decide: a long prompt is classified for the model choice and the risk floor (Check, never rewrite)", () => {
+  expect(controlMessage(LONG)?.reason).toBe("too-long"); // the eval's view is unchanged
+  const d = decide(LONG);
+  expect("facts" in d && d.facts).toMatchObject({ long: true, mentions: { files: ["src/upload.ts"] } });
+  const risky = decide(`${LONG} then drop the old sessions table`);
+  expect("facts" in risky && risky.facts.risk_keywords).toBe(true);
+});
+
+test("decide: a secret still wins over a long prompt, and is never classified", () => {
+  const d = decide(`use ${FAKE_KEY} for the test client. ${LONG}`);
+  expect(d).toEqual({ pass_through: { reason: "secret", text: `use ${FAKE_KEY} for the test client. ${LONG}` } });
+  expect(decide(`use ${FAKE_KEY} for the test client`)).toEqual({
+    pass_through: { reason: "secret", text: `use ${FAKE_KEY} for the test client` },
+  });
+});
+
+test("decide: a long paste still passes as typed", () => {
+  for (const paste of [`${LONG}\n\`\`\`\nTypeError: x is undefined\n\`\`\``, `${LONG}\n${"at main (src/app.ts:3)\n".repeat(41)}`]) {
+    expect(controlMessage(paste)?.reason).toBe("too-long");
+    expect(decide(paste)).toEqual({ pass_through: { reason: "paste", text: paste } });
+  }
+});
+
+test("decide: a 50,000-character prompt takes under 50 ms", () => {
+  const big = "fix the TypeError in src/cart.ts:42, then add a test for getUser; ".repeat(800).slice(0, 50_000);
+  decide("warm up");
+  const t0 = performance.now();
+  const d = decide(big);
+  expect(performance.now() - t0).toBeLessThan(50);
+  expect("facts" in d && d.facts.long).toBe(true);
 });

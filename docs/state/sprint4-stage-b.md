@@ -83,7 +83,20 @@ The fixes-only re-review is sent (handoffs/C2-3-round2-review.md). It passed wit
 - each fix's test fails when that fix is reverted;
 - `unsureRisk` agrees with today's `prepare()` on all 52 unsure prompts.
 
-Steps 2 and 3 are ready to commit. Next is step 4 (build v2), once the developer answers two design questions: whether v2 classifies long prompts, and how step 6 gets enough risk, ask and control examples. The developer has three questions from eval: should v2 classify too-long prompts; the PROPOSED minimums; a control label for step 6. Step 2 then measures today's Haiku (paid, cents). Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval. Codex outside review of `1b23fbb` (7 December, at the developer's request): it found the earlier findings fixed, plus one new item. With `haiku: false` (rules only, set only by tests; the wingman command never sets it), an unsure prompt is still rewritten from the rules' guess. The developer chose "Doc line now": the option's doc now says so (comment only).
+Steps 2 and 3 are committed (`3a38701`). The developer answered both design questions (8 December 2026):
+- Long prompts: "Check, never rewrite". v2 classifies a prompt over the length limit, for the model choice and the risk floor only. It asks nothing and sends the prompt exactly as typed. Pastes still go as typed.
+- Step 6: "Targeted sets". A random held-out set of 50, plus 30 high-risk prompts, 30 asks and 30 control messages from the transcripts. This settles the minimums of 30 and the control label.
+
+Step 4 (build v2) is built and passed review on round 2 (handoffs/C2-4-round2-review.md). A comment-only wording fix is in. Committed. Next is step 5, the v2 eval, which is paid and needs the developer's OK. Round 1 (handoffs/C2-4-review.md) needed changes. In round 2:
+- a skipped question is routed and goes as typed;
+- the router's `words_only` keeps a risky type's floor under "pass";
+- each listed item is capped at 120 characters;
+- `AUTO_SPLIT = false`, per ADR-0010.
+The rerun: 445 tests, tsc clean, 52 eval tests. A failed classifier call never starts a new task; the developer chose this on 8 December 2026 ("Yes, stay in task"). `3a38701` is tagged `classifier-v1` (local only). Its parts:
+- 4a: eval froze the rules-only arm. Done and rechecked: 454 tests pass, and the free arms' summary is byte-identical to step 3's;
+- the v2 types are in engine/types.ts;
+- 4b (gate-classifier, 137 tests), 4c (framework, 45 tests; `out_of_scope` removed, so scope stays as typed) and 4d (router, 98 tests) are done. A second job splits by its relation, and same_brief keeps a fix and its test in one brief;
+- 4e: the lead's pipeline and screen are built. That covers one strict-schema call logged as `classifier_call`, a failed call or "unknown" sent as typed, and `routedAs()` shared with keepModel. Under "pass" and on long prompts no routing line is added. The new reason is "facts", and `previous_prompt` is null after a secret. Whole step: 428 tests, tsc clean, 52 eval tests, privacy check clean. The live `--json-schema` check is done (developer: "Yes, run the check"): one Haiku call, $0.00049, 3.0 s. The answer arrives in `structured_output` and matched the schema. Step 2 then measures today's Haiku (paid, cents). Order: fail open on model failure; decision columns in the label skim; measure today's Haiku; the classifier eval; v2; eval, then P1-7. P1-7 waits for v2's eval. Codex outside review of `1b23fbb` (7 December, at the developer's request): it found the earlier findings fixed, plus one new item. With `haiku: false` (rules only, set only by tests; the wingman command never sets it), an unsure prompt is still rewritten from the rules' guess. The developer chose "Doc line now": the option's doc now says so (comment only).
 
 ## Blocked
 - (none)

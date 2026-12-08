@@ -1,5 +1,5 @@
-// engine/pipeline.ts: one prompt through the gate, the classifier (one Haiku call when the rules are unsure), the
-// rewriter and the router, then the driver; keeps the session's running totals and builds the decision log event
+// engine/pipeline.ts: one prompt through the gate, the classifier (rule facts, one Haiku call, the combiner; ADR-0010),
+// the rewriter and the router, then the driver; keeps the session's running totals and builds the decision log event
 // (plan/05 "One turn, end to end", plan/09 "Data contracts"). The interface (P1-6) owns the screen and the keys: it
 // calls prepare(), shows the result or the questions, then send() and writeLog().
 import { appendFileSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
@@ -7,17 +7,29 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { hasSecret } from "../prompt-enhancer/hooks/rewrite.js";
 import { childEnv, installClaudeFiles, runTurn, type RunOptions } from "../drivers/headless.ts";
-import { classify, RULES } from "./classifier/index.ts";
+import {
+  CLASSIFIER_VERSION,
+  combine,
+  modelInput,
+  parseClassifierConfig,
+  parseReading,
+  SCHEMA,
+  SYSTEM_PROMPT,
+  type ClassifierConfig,
+} from "./classifier/index.ts";
 import { decide, type PassReason, type SessionContext } from "./gate.ts";
 import { rewrite, type Added, type Question } from "./rewriter.ts";
-import { EFFORT_LEVELS, fitEffort, parseConfig, route, type Decision, type RouterConfig } from "./router/index.ts";
+import { EFFORT_LEVELS, fitEffort, parseConfig, route, type Decision, type RouteInput, type RouterConfig } from "./router/index.ts";
 import type {
+  AskSlot,
+  ClassifierCall,
   ClassifierResult,
   DecisionLogEvent,
   Effort,
+  ModelReading,
   ModelUsage,
   PermissionMode,
-  TaskType,
+  PromptFacts,
   Tier,
   TurnOutcome,
 } from "./types.ts";
@@ -28,42 +40,22 @@ import type {
 const ROOT = import.meta.dir.startsWith("/$bunfs") ? join(dirname(process.execPath), "..") : join(import.meta.dir, "..");
 export const CONFIG_PATH = join(ROOT, "config", "enhancer.toml");
 
-/** The [routing] table, validated. Throws on a bad value, so Wingman never routes on a guess. */
-export async function loadConfig(path = CONFIG_PATH): Promise<RouterConfig> {
-  return parseConfig((Bun.TOML.parse(await Bun.file(path).text()) as { routing?: unknown }).routing);
+/** The router's [routing] table plus the classifier's [workflows] and [classifier] tables. */
+export type Config = RouterConfig & { classifier: ClassifierConfig };
+
+/** The config file, validated. Throws on a bad value, so Wingman never routes or classifies on a guess. */
+export async function loadConfig(path = CONFIG_PATH): Promise<Config> {
+  const raw = Bun.TOML.parse(await Bun.file(path).text()) as { routing?: unknown };
+  return { ...parseConfig(raw.routing), classifier: parseClassifierConfig(raw) };
 }
 
-// ---- The Haiku fallback (plan/09 "The enhancer's own model calls"; ported from tools/judge/judge.py claude()) ----
+// ---- The classifier's one model call (ADR-0010; ported from tools/judge/judge.py claude()) ----
 
 /** judge.py's ISOLATION flags, all six confirmed by verified-flags row 9: no project settings, tools, skills or MCP. */
 const ISOLATION = ["--safe-mode", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence", "--output-format", "json"];
-/** A hard limit, then the rules' answer. The developer's choice (2026-12-05): 4 s, not plan/05's 2 s, because 5 live
- *  calls took 2.4 to 3.3 s each (process start-up included), so 2 s would cut off every call. */
+/** A hard limit, then the prompt goes as typed. The developer's choice (2026-12-05): 4 s, not plan/05's 2 s, because 5
+ *  live calls took 2.4 to 3.3 s each (process start-up included). The live --json-schema check (8 December) took 3.0 s. */
 export const HAIKU_TIMEOUT_MS = 4000;
-
-const HAIKU_SYSTEM = `You label a developer's message to a coding agent with its task type. Types:
-quick_edit: rename, typo, one-line change in a named file
-bug_fix: fix a bug whose cause is known
-debug: find the cause of a bug that is not known
-performance: slow, memory, timeouts
-security: vulnerabilities, auth, secrets, permissions
-feature: add or implement new behaviour
-ui_change: buttons, pages, layout, CSS, components
-api_integration: endpoints, webhooks, SDKs, outside services
-refactor: restructure without changing behaviour
-migration: migrate or upgrade a framework, language or version
-tests: add, fix or cover tests
-codebase_question: how does, where is, what calls (this repo)
-concept_question: explain a general concept
-design_decision: should we, best way, architecture, X vs Y
-planning: plan, break down, roadmap
-code_review: review a change, diff or PR
-writing: README, docs, PR description, release notes
-data_script: SQL, queries, scripts, CSV, parsing
-devops_config: CI, Docker, deploy, env, YAML config
-housekeeping: commit message, changelog, formatting, summarise logs
-If the message holds two jobs of different types, second_type is the other one; otherwise null.
-Reply with one JSON object and nothing else: {"task_type": "<type>", "second_type": "<type>" | null}`;
 
 export interface HaikuOptions {
   /** The command that starts Claude Code; the tests pass a fake. Default `claude`. */
@@ -73,35 +65,42 @@ export interface HaikuOptions {
   env?: Record<string, string | undefined>;
 }
 
-type Pick = { task_type: TaskType; second_type: TaskType | null };
-const isType = (x: unknown): x is TaskType => typeof x === "string" && Object.hasOwn(RULES.types, x) && !x.startsWith("_");
+/** plan/08: every run carries a budget limit (checklist 8.10). One short Haiku call costs well under a cent. */
+const HAIKU_BUDGET_USD = "0.05";
 
-/** The task type in a model's reply, or null when the reply holds no valid one. */
-export function parsePick(reply: string): Pick | null {
+type Reply = { subtype?: unknown; is_error?: unknown; result?: unknown; structured_output?: unknown; total_cost_usd?: unknown; modelUsage?: unknown };
+
+/** The validated answer in Claude Code's reply: `structured_output` (where --json-schema puts it, live check of 8
+ *  December), else the `result` text parsed as JSON. */
+function readingOf(d: Reply): ModelReading | null {
+  if (d.structured_output !== undefined) return parseReading(d.structured_output);
   try {
-    const o = JSON.parse(/\{[\s\S]*\}/.exec(reply)?.[0] ?? "") as Record<string, unknown>;
-    if (!isType(o.task_type)) return null;
-    return { task_type: o.task_type, second_type: isType(o.second_type) && o.second_type !== o.task_type ? o.second_type : null };
+    return parseReading(JSON.parse(String(d.result ?? "")));
   } catch {
     return null;
   }
 }
 
-/** plan/08: every run carries a budget limit (checklist 8.10). One short Haiku call costs well under a cent. */
-const HAIKU_BUDGET_USD = "0.05";
-
-/** One Haiku call through Claude Code on the plan. null on any failure or after the timeout: the prompt then goes as typed
- *  (ADR-0010). */
-export async function askHaiku(prompt: string, o: HaikuOptions = {}): Promise<Pick | null> {
+/** One classifier call through Claude Code on the plan, with the strict schema. `reading` is null on any failure or
+ *  after the timeout: the prompt then goes as typed (checklist 4.8). `call` is the decision log's record of it. */
+export async function askClassifier(input: string, o: HaikuOptions = {}): Promise<{ reading: ModelReading | null; call: ClassifierCall }> {
+  const t0 = performance.now();
+  const record = (outcome: ClassifierCall["outcome"], d: Reply = {}): ClassifierCall => ({
+    outcome,
+    ms: Math.round(performance.now() - t0),
+    cost_usd: typeof d.total_cost_usd === "number" ? d.total_cost_usd : 0,
+    model_id: d.modelUsage && typeof d.modelUsage === "object" ? (Object.keys(d.modelUsage)[0] ?? null) : null,
+    version: CLASSIFIER_VERSION,
+  });
   const cmd = [...(o.claude ?? ["claude"]), "-p", "--model", "haiku", "--effort", "low", "--max-budget-usd", HAIKU_BUDGET_USD,
-    "--system-prompt", HAIKU_SYSTEM, ...ISOLATION];
+    "--system-prompt", SYSTEM_PROMPT, "--json-schema", JSON.stringify(SCHEMA), ...ISOLATION];
   let p: ReturnType<typeof Bun.spawn>;
   try {
-    // The prompt goes on stdin, as in judge.py, so `ps` never shows it. Its own process group, as in the driver, so
+    // The input goes on stdin, as in judge.py, so `ps` never shows it. Its own process group, as in the driver, so
     // the timeout stops anything the call started too.
-    p = Bun.spawn(cmd, { stdin: new Blob([prompt]), stdout: "pipe", stderr: "ignore", env: childEnv(o.env ?? process.env), detached: true });
+    p = Bun.spawn(cmd, { stdin: new Blob([input]), stdout: "pipe", stderr: "ignore", env: childEnv(o.env ?? process.env), detached: true });
   } catch {
-    return null;
+    return { reading: null, call: record("error") };
   }
   const stop = () => {
     try { process.kill(-p.pid, "SIGKILL"); } catch { p.kill("SIGKILL"); }
@@ -109,18 +108,22 @@ export async function askHaiku(prompt: string, o: HaikuOptions = {}): Promise<Pi
   // Its own group no longer gets the terminal's Ctrl-C, so a wingman that exits mid-call stops it here. ponytail: a
   // bare Ctrl-C with no SIGINT handler skips 'exit'; the interface's own handler (P1-6) exits through it.
   process.once("exit", stop);
+  type Out = { reading: ModelReading | null; call: ClassifierCall };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<null>((done) => {
+  const late = new Promise<Out>((done) => {
     timer = setTimeout(() => {
       stop();
-      done(null);
+      done({ reading: null, call: record("timeout") });
     }, o.timeout_ms ?? HAIKU_TIMEOUT_MS);
   });
-  const work = (async () => {
-    const out = await new Response(p.stdout as ReadableStream).text();
-    const d = JSON.parse(out) as { is_error?: boolean; result?: unknown };
-    return d.is_error ? null : parsePick(String(d.result ?? ""));
-  })().catch(() => null);
+  const work = (async (): Promise<Out> => {
+    const d = JSON.parse(await new Response(p.stdout as ReadableStream).text()) as Reply;
+    // The schema was not met after Claude Code's own retries: an answer, but not a usable one.
+    if (d.subtype === "error_max_structured_output_retries") return { reading: null, call: record("invalid", d) };
+    if (d.is_error !== false || d.subtype !== "success") return { reading: null, call: record("error", d) };
+    const reading = readingOf(d);
+    return { reading, call: record(reading ? "ok" : "invalid", d) };
+  })().catch(() => ({ reading: null, call: record("error") }));
   try {
     return await Promise.race([work, late]);
   } finally {
@@ -144,8 +147,8 @@ export interface SessionState {
   /** What a model switch would re-read: the last turn's input, cache read and cache write on the session's model. */
   context_tokens: number;
   last_reply: string | null;
-  /** The last classified prompt's mentions, for topic_shift. */
-  previous: { files: string[]; symbols: string[] } | null;
+  /** The last prompt as typed, so the classifier can tell a continuation from a new task. null when it held a secret. */
+  previous_prompt: string | null;
   /** Wingman's agents and skill are in the target's .claude/. */
   installed: boolean;
 }
@@ -158,24 +161,26 @@ export const newSession = (): SessionState => ({
   model_usage: {},
   context_tokens: 0,
   last_reply: null,
-  previous: null,
+  previous_prompt: null,
   installed: false,
 });
 
 // ---- prepare(): gate, classify, rewrite, route ----
 
 export interface PrepareOptions {
-  config: RouterConfig;
-  /** Answers to an Ask's questions, keyed by Question.slot. Pass the Ask's `classified` with them. */
+  config: Config;
+  /** Answers to an Ask's questions, keyed by Question.slot. Pass the Ask's `classified` and `call` with them. */
   answers?: Record<string, string>;
   /** The Ask's classification, so answering does not classify (or call Haiku) again. */
   classified?: ClassifierResult;
+  /** The Ask's model call, so the decision log of the answered turn still records it. */
+  call?: ClassifierCall | null;
   /** A model the developer named for this task. */
   requested?: Tier | null;
   /** --raw: send as typed, no classifying or routing. */
   raw?: boolean;
-  /** false: rules only, no model call. Only tests set it, to drive the rewriter: an unsure result is rewritten from the
-   *  rules' guess, not sent as typed (ADR-0010's fail-open covers a failed call). The wingman command never sets it. */
+  /** false: no model call, so every classified prompt goes as typed, as after a failed call. Only tests set it; they
+   *  drive the rewriter through `classified`. The wingman command never sets it. */
   haiku?: HaikuOptions | false;
 }
 
@@ -184,22 +189,29 @@ export interface Ready {
   kind: "ready";
   prompt: string;
   text: string;
-  /** Sent as typed (control message, secret, --raw, or an engine error). */
+  /** Sent as typed without a usable classification: a control message, a secret, --raw, an engine error, a failed model
+   *  call or an "unknown" workflow. */
   pass_through: boolean;
-  /** Why: the gate's pass reason, "raw", "error", "already clear", "brief", "brief too long" (over the rewriter's
-   *  4,000-character cap even after dropping the scout summary and pointers) or "rewrite refused" (the rewriter's
-   *  guard refused its own brief). In the last two the prompt and the developer's answers go as typed. "unsure": the
-   *  rules were unsure and the Haiku call gave no usable answer, so the prompt goes as typed (checklist 4.8, ADR-0010). */
-  reason: PassReason | "raw" | "error" | "unsure" | "already clear" | "brief" | "brief too long" | "rewrite refused";
+  /** Why:
+   *  - the gate's pass reason, "raw" or "error";
+   *  - "unsure": the model call gave no usable answer; "unknown": the model could not tell the workflow. Both go as
+   *    typed (checklist 4.8, ADR-0010);
+   *  - "as typed": classified and routed, and the workflow's policy (or a long prompt) sends the developer's words only,
+   *    with any answers as `slot: answer` lines;
+   *  - "facts" or "brief": the rewriter added to it, under that workflow policy;
+   *  - "brief too long" (over the rewriter's 4,000-character cap even after dropping the scout summary and pointers) or
+   *    "rewrite refused" (the rewriter's guard refused its own text): the prompt and the answers go as typed. */
+  reason: PassReason | "raw" | "error" | "unsure" | "unknown" | "as typed" | "facts" | "brief" | "brief too long" | "rewrite refused";
   /** The engine error that made this a pass-through, shown in one line (checklist 4.8). */
   error?: string;
-  /** An "unsure" pass-through's file and symbol mentions (rule facts), kept for the next prompt's `previous`. */
-  mentions?: { files: string[]; symbols: string[] };
   /** The prompt or the text sent looks like it holds a secret: send with a warning, log no text. */
   secret: boolean;
+  /** Set when the model answered, "unknown" included; null on every other pass-through. */
   classified: ClassifierResult | null;
-  /** null on a pass-through, except an "unsure" one, which carries the router's model choice only (ADR-0010). `ask` set
-   *  means: confirm with the developer first (decision.route.reason says why). */
+  /** The classifier's model call, for the decision log; null when none was made. */
+  call: ClassifierCall | null;
+  /** null on a pass-through, except "unsure" and "unknown", which carry the router's model choice only (ADR-0010).
+   *  `ask` set means: confirm with the developer first (decision.route.reason says why). */
   decision: Decision | null;
   added: Added[];
   /** Pointers or a scout summary the rewriter's guard kept out, for the review screen. */
@@ -218,15 +230,26 @@ export interface Ask {
   /** Vague and large: offer /interview instead; `questions` may be empty. */
   interview: boolean;
   classified: ClassifierResult;
+  /** Pass it back with the answers. */
+  call: ClassifierCall | null;
   latency_ms: number;
 }
 
 export type Prepared = Ready | Ask;
 
-const label = (t: TaskType) => t.replace(/_/g, " ");
+const label = (t: string) => t.replace(/_/g, " ");
 /** Why the rewriter sent the prompt (and any answers) instead of a brief. */
 export const sendReason = (r: string): Ready["reason"] =>
-  r.startsWith("size:") ? "brief too long" : r.startsWith("guard:") ? "rewrite refused" : "already clear";
+  r.startsWith("size:") ? "brief too long" : r.startsWith("guard:") ? "rewrite refused" : "as typed";
+
+/** What the router gets of a classification (ADR-0010); keepModel routes the same, so a declined switch cannot dodge the
+ *  floor. An "unknown" workflow routes as a change (it has no type), so the floor can only add Opus. "pass", a long
+ *  prompt and "unknown" send the developer's words only: `words_only` keeps the types' floors but turns off delegation
+ *  and the side route, so no line is added (round-2 review, finding 3). */
+export function routeView(c: ClassifierResult): Pick<RouteInput, "classified" | "words_only"> {
+  if (c.workflow === "unknown") return { classified: { ...c, output_kind: "code_change" }, words_only: true };
+  return { classified: c, words_only: c.policy === "pass" || c.long };
+}
 
 /** The steps before a turn. Never throws: on any engine error the prompt goes as typed on the current model. */
 export async function prepare(prompt: string, state: SessionState, opts: PrepareOptions): Promise<Prepared> {
@@ -236,22 +259,30 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
   const pass = (text: string, reason: Ready["reason"], extra: Partial<Ready> = {}): Ready => {
     const model = state.model ?? opts.config?.default_tier ?? "sonnet";
     return {
-      kind: "ready", prompt, text, pass_through: true, reason, secret: hasSecret(prompt), classified: null, decision: null,
-      added: [], dropped: [], model, effort: state.effort ?? fitEffort(EFFORT_LEVELS[model], "medium"),
+      kind: "ready", prompt, text, pass_through: true, reason, secret: hasSecret(prompt), classified: null, call: null,
+      decision: null, added: [], dropped: [], model, effort: state.effort ?? fitEffort(EFFORT_LEVELS[model], "medium"),
       asked: false, latency_ms: ms(), ...extra,
     };
   };
-  // ADR-0010 fail-open: the typed prompt, on the model the router picks with the session's model as the hint. So the
-  // router's own rules apply: a named model, the risk floor, confirm before an upward switch (8.6), Fable's note, and
-  // allowed_models. The rules' guess decides no text, question, split, delegation or new session, and is not carried
-  // (a re-prepare could act on it); only its mentions are kept, for `previous`.
-  // ponytail: the floor reads the rules' risk, domain and type, so an unsure guess can only add Opus, never drop it; and
-  // with no classification on the Ready, keepModel offers "do not send" rather than "stay" when a switch is declined.
-  const unsure = (c: ClassifierResult): Ready => {
+  // ADR-0010 fail-open, after a failed call or an "unknown" workflow: the typed prompt, on the model the router picks
+  // with the session's model as the hint. So the router's own rules apply: a named model, the risk floor, confirm before
+  // an upward switch (8.6), Fable's note, and allowed_models. No type, so no split, delegation or new session.
+  // ponytail: the floor reads the keyword risk and the domain words (and the model's risk_high when it answered), as a
+  // change, so this can only add Opus, never drop it; with no usable classification, keepModel offers "do not send"
+  // rather than "stay" when a switch is declined.
+  const asTyped = (why: "unsure" | "unknown", call: ClassifierCall | null, from: ClassifierResult | PromptFacts): Ready => {
     const hint = state.model ?? opts.config.default_tier;
+    const c = "reading" in from ? from : null;
     const d = route(
       {
-        classified: { ...c, tier_hint: hint, decided_by: "rules", second_type: null, output_kind: "code_change" },
+        classified: "reading" in from
+          ? { ...routeView(from).classified, tier_hint: hint }
+          : {
+              workflow: "unknown", task_type: null, second_job: null, risk_high: from.risk_keywords,
+              domain: from.domain ?? "backend", // only "security" changes the floor
+              output_kind: "code_change", tier_hint: hint,
+            },
+        words_only: true,
         session: { model: state.model, new_task: state.session_id === null, context_tokens: state.context_tokens },
         requested: opts.requested ?? null,
       },
@@ -259,37 +290,39 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
     );
     const model = d.session_model;
     const effort = model === state.model && state.effort ? state.effort : d.session_effort;
-    // Nothing forced (no named model, no floor or allowed-model change, no confirm): the router's reason would only name
-    // the guessed type, so say why it went as typed. Otherwise keep the router's reason, with its floor or Fable note.
-    // A named model counts only when it was used: one the floor refused on a session already above it leaves the
-    // router's downward-stay reason, which names the guessed type (round-4 review, M1).
+    // Nothing forced (no named model, no floor or allowed-model change, no confirm): say why it went as typed. Otherwise
+    // keep the router's reason, with its floor or Fable note. A named model counts only when it was used (round-4 review, M1).
     const forced = d.ask || model !== hint || model === opts.requested;
-    const reason = forced ? d.route.reason : `As typed on ${model}: the rules were unsure and Haiku gave no answer.`;
+    const said = why === "unsure" ? "the classifier gave no answer" : "the classifier could not tell what kind of job this is";
+    const reason = forced ? d.route.reason : `As typed on ${model}: ${said}.`;
     const decision: Decision = { ...d, route: { ...d.route, effort, reason }, session_effort: effort, side: null };
-    return pass(prompt, "unsure", { model, effort, decision, mentions: { files: c.mentions.files, symbols: c.mentions.symbols } });
+    return pass(prompt, why, { model, effort, decision, call, classified: c });
   };
   try {
     if (opts.raw) return pass(prompt, "raw");
-    const ctx: SessionContext = { last_reply: state.last_reply ?? undefined, previous: state.previous };
+    const ctx: SessionContext = { last_reply: state.last_reply ?? undefined, previous_prompt: state.previous_prompt ?? undefined };
     let c = opts.classified;
+    let call = opts.call ?? null;
     if (!c) {
       const d = decide(prompt, ctx);
       if ("pass_through" in d) return pass(d.pass_through.text, d.pass_through.reason);
-      c = d.classified;
-      if (c.decided_by === "needs_model" && opts.haiku !== false) {
-        const pick = await askHaiku(prompt, opts.haiku);
-        // ADR-0010: no model answer means the prompt goes as typed, never a rewrite built on the rules' guess.
-        if (!pick) return unsure(c);
-        c = classify(prompt, { ...ctx, ...pick });
-      }
+      if (opts.haiku === false) return asTyped("unsure", null, d.facts);
+      const res = await askClassifier(modelInput(prompt, ctx, d.facts), opts.haiku);
+      call = res.call;
+      if (!res.reading) return asTyped("unsure", call, d.facts);
+      c = combine(prompt, d.facts, res.reading, opts.config.classifier);
     }
+    // Also for a classification passed back in (a re-route), so an "unknown" workflow never reaches the rewriter.
+    if (c.workflow === "unknown") return asTyped("unknown", call, c);
     const answers = opts.answers;
     const rw = rewrite({ result: c, answers });
-    if (rw.kind === "ask") return { kind: "ask", questions: rw.questions, interview: rw.interview, classified: c, latency_ms: ms() };
+    if (rw.kind === "ask") return { kind: "ask", questions: rw.questions, interview: rw.interview, classified: c, call, latency_ms: ms() };
 
+    // "pass" (and a long prompt) sends the developer's words only, so nothing that needs a line added: no delegation and no
+    // split. The model choice and the risk floor, both jobs' types included, still apply.
     const decision = route(
       {
-        classified: c,
+        ...routeView(c),
         session: { model: state.model, new_task: state.session_id === null || c.topic_shift, context_tokens: state.context_tokens },
         requested: opts.requested ?? null,
       },
@@ -304,22 +337,26 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
     };
     // A delegate turn keeps the session on its model; the agent file pins the subagent's (router R10). With no side
     // route, a second job stays with the main session (P1-4 review, N5), so the line names only the main job's part.
+    // The router delegates only a typed job, and never under words_only (R10): never under "pass" or on a long prompt.
+    // Under "facts" or "brief" a turn the rewriter sent as typed can still be delegated, so the line goes on it too.
     const r = decision.route;
     const s = decision.side;
+    const second = c.second_job?.task_type;
     if (r.mode === "delegate" && r.delegate_to) {
-      if (!c.second_type) add("delegate", `Hand this to the ${r.delegate_to} subagent.`, r.reason);
+      if (!second) add("delegate", `Hand this to the ${r.delegate_to} subagent.`, r.reason);
       else {
-        add("delegate", `Hand the ${label(c.task_type)} part to the ${r.delegate_to} subagent.`, r.reason);
-        if (!s?.delegate_to) add("delegate", `Do the ${label(c.second_type)} part yourself.`, r.reason);
+        add("delegate", `Hand the ${label(c.task_type ?? c.workflow)} part to the ${r.delegate_to} subagent.`, r.reason);
+        if (!s?.delegate_to) add("delegate", `Do the ${label(second)} part yourself.`, r.reason);
       }
     }
-    if (s?.delegate_to && c.second_type) {
+    if (s?.delegate_to && second) {
       const when = s.after_main ? "When the main job is done, hand" : "Meanwhile, hand";
-      add("side_job", `${when} the ${label(c.second_type)} part to the ${s.delegate_to} subagent.`, s.reason);
+      add("side_job", `${when} the ${label(second)} part to the ${s.delegate_to} subagent.`, s.reason);
     }
+    const reason = rw.kind === "brief" ? (c.policy === "facts" ? "facts" : "brief") : sendReason(rw.reason);
     return {
-      kind: "ready", prompt, text, pass_through: false, reason: rw.kind === "brief" ? "brief" : sendReason(rw.reason),
-      secret: hasSecret(prompt) || hasSecret(text), classified: c, decision, added,
+      kind: "ready", prompt, text, pass_through: false, reason,
+      secret: hasSecret(prompt) || hasSecret(text), classified: c, call, decision, added,
       dropped: rw.kind === "brief" ? rw.dropped : [], model: decision.session_model, effort: decision.session_effort,
       asked: answers !== undefined, latency_ms: ms(),
     };
@@ -332,12 +369,13 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
  *  on the main job's model (the side job's was lower, checklist 6.10). */
 export function mergeJobs(p: Ready): Ready {
   const d = p.decision;
-  if (!d?.side || !p.classified?.second_type) return p;
+  const second = p.classified?.second_job?.task_type;
+  if (!d?.side || !second) return p;
   let text = p.text;
   const added = p.added.filter((a) => a.tag !== "side_job");
   for (const a of p.added) if (a.tag === "side_job") text = text.replace(`\n\n${a.text}`, "");
   if (d.route.mode === "delegate") {
-    const line = `Do the ${label(p.classified.second_type)} part yourself.`;
+    const line = `Do the ${label(second)} part yourself.`;
     text += `\n\n${line}`;
     added.push({ tag: "delegate", text: line, why: "merged by the developer" });
   }
@@ -353,7 +391,7 @@ export function keepModel(p: Ready, state: SessionState, config: RouterConfig): 
   // Staying is what naming the current model would do (router R4): refused below the risk floor or outside
   // allowed_models (checklists 8.7, 8.8), and then nothing is sent.
   const stay = route(
-    { classified: p.classified, session: { model: state.model, new_task: false, context_tokens: state.context_tokens }, requested: state.model },
+    { ...routeView(p.classified), session: { model: state.model, new_task: false, context_tokens: state.context_tokens }, requested: state.model },
     config,
   );
   if (stay.route.model !== state.model || stay.ask) return null;
@@ -465,16 +503,27 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
     // 0 means unknown, which the router counts as large.
     context_tokens: lastContext ?? (onModel ? onModel.inputTokens + onModel.cacheReadInputTokens + onModel.cacheCreationInputTokens : 0),
     last_reply: res.text,
-    previous: p.classified ? { files: p.classified.mentions.files, symbols: p.classified.mentions.symbols } : (p.mentions ?? state.previous),
+    // The classifier reads a bounded slice of it next turn; a prompt that looks like it holds a secret is not kept.
+    previous_prompt: p.secret ? null : p.prompt,
   });
   const keepText = !opts.no_text && !p.secret; // a prompt that looks like it holds a secret is never logged
   const { prompt: _typed, ...classifier } = p.classified ?? { prompt: "" };
-  // mentions hold the prompt's file names and backticked spans word for word: without text, only has_check stays.
-  if (p.classified && !keepText) Object.assign(classifier, { mentions: { ...p.classified.mentions, files: [], symbols: [] } });
+  // mentions hold the prompt's file names and backticked spans word for word, and the model's question can quote the
+  // prompt: without text, only has_check and the question's slot stay.
+  const c = p.classified;
+  if (c && !keepText) {
+    const slotOnly = (a: { slot: AskSlot; question: string } | null) => (a ? { slot: a.slot, question: "" } : null);
+    Object.assign(classifier, {
+      mentions: { ...c.mentions, files: [], symbols: [] },
+      ask: slotOnly(c.ask),
+      reading: { ...c.reading, ask: slotOnly(c.reading.ask) },
+    });
+  }
   const event: DecisionLogEvent = {
     session_id: next.session_id ?? "",
     turn_id: crypto.randomUUID(),
-    classifier: p.classified ? (classifier as Omit<ClassifierResult, "prompt">) : null,
+    classifier: c ? (classifier as Omit<ClassifierResult, "prompt">) : null,
+    classifier_call: p.call ?? null,
     route: p.decision?.route ?? null,
     chars_added: Math.max(0, p.text.length - p.prompt.length),
     enhancer_latency_ms: p.latency_ms,

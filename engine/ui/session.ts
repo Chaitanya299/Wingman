@@ -1,8 +1,7 @@
 // engine/ui/session.ts: the wingman loop (prompts/interface.md). Read a prompt, prepare it, show it, send it through
 // the driver, print the answer, log the turn. Input and output come in through `IO`, so tests drive it with scripts.
 import { hasSecret } from "../../prompt-enhancer/hooks/rewrite.js";
-import { keepModel, mergeJobs, newSession, prepare, send, writeLog, type HaikuOptions, type Ready, type SessionState } from "../pipeline.ts";
-import type { RouterConfig } from "../router/index.ts";
+import { keepModel, mergeJobs, newSession, prepare, send, writeLog, type Config, type HaikuOptions, type Ready, type SessionState } from "../pipeline.ts";
 import { constants } from "node:os";
 import type { DecisionLogEvent, PermissionMode, Tier } from "../types.ts";
 import type { RunOptions } from "../../drivers/headless.ts";
@@ -22,12 +21,12 @@ export type Mode = "review" | "auto";
 
 export interface SessionOptions {
   cwd: string;
-  config: RouterConfig;
+  config: Config;
   mode?: Mode;
   /** --raw: every prompt as typed on the default model, until /raw again. */
   raw?: boolean;
   no_text?: boolean;
-  /** false: rules only, no Haiku call (tests). */
+  /** false: no model call, so classified prompts go as typed (tests). */
   haiku?: HaikuOptions | false;
   permission_mode?: PermissionMode;
   allowed_tools?: string[];
@@ -40,6 +39,9 @@ export interface SessionOptions {
 }
 
 const CTRL_C = "\u0003";
+/** ADR-0010: a second job is offered on the review screen (the m key merges it). It runs on its own with nobody looking
+ *  (automatic mode, `wingman run`) only after the P1-7 replay shows that splitting helps; until then it stays in the brief. */
+export const AUTO_SPLIT = false;
 
 /** True when the deny rule covers the denied call: r cannot lift it, since a deny rule wins over an allow rule.
  *  ponytail: matches the whole call's text, with `*` as any text. Claude Code matches parsed words, strips wrappers
@@ -158,7 +160,7 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
       if (requested && sentSince > 0 && p.classified?.topic_shift) {
         requested = null;
         io.out("model: picked per turn again (new task)");
-        p = await prepare(typed, state, { config: o.config, raw, haiku: o.haiku, classified: p.classified });
+        p = await prepare(typed, state, { config: o.config, raw, haiku: o.haiku, classified: p.classified, call: p.call });
       }
       // The classifier needs facts: ask, wait for the answers, then rewrite (checklists 4.4, 6.12).
       if (p.kind === "ask") {
@@ -168,11 +170,12 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
         for (const q of p.questions) {
           const a = await io.line(`${q.slot}: `);
           if (a === null) return 0;
-          if (a.trim()) answers[q.slot] = a.trim();
+          // Enter skips it: the key stays, so the question is not asked again and the rewriter drops the empty line.
+          // The turn is still routed, with its risk floor and its logged call (round-2 review, finding 1).
+          answers[q.slot] = a.trim();
         }
-        p = await prepare(typed, state, { config: o.config, answers, classified: p.classified, haiku: o.haiku, requested });
-        if (p.kind === "ask") { io.out("still missing facts; sent as typed"); p = await prepare(typed, state, { config: o.config, raw: true }); }
-        if (p.kind === "ask") continue;
+        p = await prepare(typed, state, { config: o.config, answers, classified: p.classified, call: p.call, haiku: o.haiku, requested });
+        if (p.kind === "ask") { io.out("still missing facts; not sent"); continue; } // ponytail: unreachable, every slot is answered
       }
 
       // An upward switch the router flags is confirmed first (checklist 8.6).
@@ -187,9 +190,10 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
           p = kept;
         }
       }
+      if (mode === "auto" && !AUTO_SPLIT) p = mergeJobs(p);
 
       // A brief, or a prompt with routing lines added, is shown; a prompt that goes exactly as typed is not (6.2).
-      if (mode === "review" && !p.pass_through && (p.reason === "brief" || p.added.length > 0)) {
+      if (mode === "review" && !p.pass_through && (p.reason === "brief" || p.reason === "facts" || p.added.length > 0)) {
         let send_it = false;
         while (!send_it) {
           io.out(reviewScreen(p, state.model));
@@ -215,18 +219,21 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
   }
 }
 
-/** `wingman run "<prompt>"`: one scripted turn, JSON out (checklist 9.13). Nobody is there to answer, so a prompt
- *  that needs facts goes as typed, and a switch the router wants confirmed is not made. Exit 0 on a finished turn. */
+/** `wingman run "<prompt>"`: one scripted turn, JSON out (checklist 9.13). Nobody is there to answer, so a question
+ *  is skipped (the prompt goes without it, still routed and logged), and a switch the router wants confirmed is not
+ *  made. Exit 0 on a finished turn. */
 export async function runOnce(prompt: string, o: SessionOptions): Promise<{ code: number; out: Record<string, unknown> }> {
   const state = newSession();
   let p = await prepare(prompt, state, { config: o.config, raw: o.raw, haiku: o.haiku });
   let unanswered: string[] | undefined;
   if (p.kind === "ask") {
     unanswered = p.questions.map((q) => q.q);
-    p = await prepare(prompt, state, { config: o.config, raw: true });
+    const skipped = Object.fromEntries(p.questions.map((q) => [q.slot, ""]));
+    p = await prepare(prompt, state, { config: o.config, answers: skipped, classified: p.classified, call: p.call });
   }
   if (p.kind === "ask") return { code: 1, out: { ok: false, error: "the prompt could not be prepared" } };
   if (p.decision?.ask) return { code: 2, out: { ok: false, error: `needs confirmation: ${p.decision.route.reason}` } };
+  if (!AUTO_SPLIT) p = mergeJobs(p);
   const r = await send(p, state, {
     cwd: o.cwd, permission_mode: o.permission_mode, allowed_tools: o.allowed_tools, disallowed_tools: o.disallowed_tools,
     max_budget_usd: o.max_budget_usd,

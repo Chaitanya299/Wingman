@@ -1,7 +1,7 @@
 // engine/router/index.ts: picks the model and effort for each turn (plan/08) and splits side jobs (plan/06, Split jobs).
-// Phase 1: one fixed tier per task type from the classifier's tier_hint, no switch-cost pricing. Pure: no I/O, no
-// model call; the pipeline reads config/enhancer.toml at run time and passes parseConfig()'s result. Rules R1 to R14
-// and the edge cases are in README.md.
+// Phase 1: the classifier's tier_hint as given (ADR-0010: the workflow's tier, or a reliable type's), no switch-cost
+// pricing. Pure: no I/O, no model call; the pipeline reads config/enhancer.toml at run time and passes parseConfig()'s
+// result. Rules R1 to R14 and the edge cases are in README.md.
 import type { ClassifierResult, Effort, Route, TaskType, Tier } from "../types.ts";
 import { RULES } from "../classifier/index.ts";
 
@@ -10,7 +10,7 @@ const EFFORTS: Effort[] = ["low", "medium", "high", "xhigh", "max"];
 const rank = (t: Tier) => TIERS.indexOf(t);
 const higher = (a: Tier, b: Tier) => (rank(a) >= rank(b) ? a : b);
 const Name = (t: Tier) => t[0]!.toUpperCase() + t.slice(1);
-const label = (t: TaskType) => t.replace(/_/g, " ");
+const label = (t: string) => t.replace(/_/g, " ");
 const k = (tokens: number) => `~${Math.round(tokens / 1000)}k tokens`;
 
 // ---- Effort (R12, checklist 8.12) ----
@@ -42,7 +42,7 @@ const baseEffort = (t: Tier): Effort => (t === "haiku" ? "low" : "medium");
 export interface RouterConfig {
   /** Models the router may propose (checklist 8.7). */
   allowed_models: Tier[];
-  /** The tier used when the classifier is unsure. */
+  /** The pipeline's tier for a prompt sent as typed before the session has a model. The router itself doesn't read it. */
   default_tier: Tier;
   /** Ask before an upward main-session switch that re-reads more tokens than this. */
   ask_above_tokens: number;
@@ -67,7 +67,7 @@ export function parseConfig(raw: unknown): RouterConfig {
 export interface RouteInput {
   classified: Pick<
     ClassifierResult,
-    "task_type" | "second_type" | "risk" | "domain" | "output_kind" | "tier_hint" | "decided_by"
+    "workflow" | "task_type" | "second_job" | "risk_high" | "domain" | "output_kind" | "tier_hint"
   >;
   session: {
     /** The main session's model now; null before the first turn. */
@@ -80,8 +80,9 @@ export interface RouteInput {
   };
   /** A model the developer named for this task. Holds for every turn of the task; cleared at the next one. */
   requested?: Tier | null;
-  /** What the second job needs from the main one, when the pipeline knows. Default: tests need the context. */
-  side_needs?: "context" | "result" | "nothing";
+  /** The developer's words go alone (the "pass" policy, or a long prompt): no delegation (R10), no side route (R11).
+   * Types still set the floor. */
+  words_only?: boolean;
 }
 
 export type SideRoute = Route & { after_main: boolean };
@@ -107,9 +108,14 @@ const ONE_OFF = new Set<TaskType>(["housekeeping", "codebase_question"]);
 
 type C = RouteInput["classified"];
 /** R5: a high-risk change (auth, payments, data deletion, migrations, production config; checklist 8.8), a migration or
- * security task, or a change in the security domain never goes below Opus. */
-const floorOf = (c: C, type: TaskType, output: string): Tier =>
-  CHANGES.has(output) && (c.risk === "high" || RISKY_TYPES.has(type) || c.domain === "security") ? "opus" : "haiku";
+ * security task when a type is set, or a change in the security domain never goes below Opus. */
+const floorOf = (c: C, type: TaskType | null, output: string): Tier =>
+  CHANGES.has(output) && (c.risk_high || (type !== null && RISKY_TYPES.has(type)) || c.domain === "security") ? "opus" : "haiku";
+
+/** The main job's type. An "unknown" workflow counts as no type; the pipeline sends those as typed anyway. */
+const typeOf = (c: C): TaskType | null => (c.workflow === "unknown" ? null : c.task_type);
+/** What reasons call the main job: its type, else its workflow ("change task"). */
+const subject = (c: C) => `${label(typeOf(c) ?? c.workflow)} task`;
 
 type Agent = NonNullable<Route["delegate_to"]>;
 /** The `model:` each file in claude/agents/ pins; a test fails if a file changes. Delegation relies on the pin, never
@@ -149,17 +155,13 @@ interface Choice {
 /** R1 to R6: the tier this task should run on. The floor covers the second job too: when it stays in one brief it runs
  * on this session, so a risky second job lifts the session (E38). */
 function pickTier(c: C, requested: Tier | null, cfg: RouterConfig): Choice {
-  const second = c.second_type;
-  const mainFloor = floorOf(c, c.task_type, c.output_kind);
+  const second = c.second_job?.task_type ?? null;
+  const mainFloor = floorOf(c, typeOf(c), c.output_kind);
   const floor = higher(mainFloor, second ? floorOf(c, second, RULES.types[second].output) : "haiku");
   const floorWhy =
     second && floor !== mainFloor ? `the ${label(second)} part stays on Opus or above` : "risky change stays on Opus or above";
   let tier = c.tier_hint;
-  let why = `${label(c.task_type)} task`;
-  if (c.decided_by === "needs_model") {
-    tier = higher(tier, cfg.default_tier);
-    why = "unsure classification";
-  }
+  let why = subject(c);
   if (tier === "fable") [tier, why] = ["opus", "Fable only on request"];
   if (rank(tier) < rank(floor)) [tier, why] = [floor, floorWhy];
   let honoured = false;
@@ -226,35 +228,37 @@ function placeMain(p: Choice, input: RouteInput, cfg: RouterConfig): { route: Ro
   }
 
   if (rank(want) < rank(cur)) {
-    const agent = ONE_OFF.has(c.task_type) ? agentFor(c.task_type, want) : null;
+    const type = typeOf(c); // R10 needs a type and words_only false: without either, the turn stays under R8
+    const agent = !input.words_only && type && ONE_OFF.has(type) ? agentFor(type, want) : null;
     if (agent) {
-      const reason = `Delegate to ${agent} on ${Name(want)}: one-off ${label(c.task_type)}, the ${Name(cur)} cache stays.`;
+      const reason = `Delegate to ${agent} on ${Name(want)}: one-off ${subject(c)}, the ${Name(cur)} cache stays.`;
       return out(make("delegate", want, baseEffort(want), reason, agent));
     }
     const effort = step(baseEffort(cur), p.floor === "opus" ? 0 : -1);
-    const reason = `Stay on ${Name(cur)} at ${effort} effort: ${label(c.task_type)} wants ${Name(want)}, no switch mid-task.`;
+    const reason = `Stay on ${Name(cur)} at ${effort} effort: ${subject(c)} wants ${Name(want)}, no switch mid-task.`;
     return out(make("stay", cur, effort, reason));
   }
   const effort = step(baseEffort(cur), 1);
-  const reason = `Stay on ${Name(cur)} at ${effort} effort: ${label(c.task_type)} wants ${Name(want)}, effort before a switch.`;
+  const reason = `Stay on ${Name(cur)} at ${effort} effort: ${subject(c)} wants ${Name(want)}, effort before a switch.`;
   return out(make("stay", cur, effort, reason));
 }
 
-/** R11: a second job on a lower tier that can run alone goes to a subagent; otherwise it stays in the main brief.
- * `mainTier` is the main session's model, also when the main job itself is delegated. */
+/** R11: a second job on a lower tier that can run alone goes to a subagent; otherwise it stays in the main brief. Its
+ * relation says what it needs: after_main the main job's result, independent nothing, same_brief its context (one
+ * brief). `mainTier` is the main session's model, also when the main job itself is delegated. */
 function splitSide(mainTier: Tier, input: RouteInput, cfg: RouterConfig): SideRoute | null {
   const c = input.classified;
-  const t = c.second_type;
-  if (!t) return null;
+  const job = c.second_job;
+  if (!job || input.words_only) return null; // words alone carry no split line
+  const t = job.task_type;
   const rule = RULES.types[t]; // the classifier's per-type table, read, not copied
   const floor = floorOf(c, t, rule.output);
   const want = allow(higher(rule.tier === "fable" ? "opus" : rule.tier, floor), floor, cfg, false);
-  const needs = input.side_needs ?? (t === "tests" ? "context" : "result");
   const agent = agentFor(t, want.tier);
-  if (rank(want.tier) >= rank(mainTier) || needs === "context" || want.ask || !agent) return null;
-  const when = needs === "nothing" ? "alongside the main job" : "after the main job";
+  if (rank(want.tier) >= rank(mainTier) || job.relation === "same_brief" || want.ask || !agent) return null;
+  const when = job.relation === "independent" ? "alongside the main job" : "after the main job";
   const reason = `${label(t)}: ${agent} on ${Name(want.tier)} ${when}; the ${Name(mainTier)} session is not switched.`;
-  return { ...make("delegate", want.tier, baseEffort(want.tier), reason, agent), after_main: needs !== "nothing" };
+  return { ...make("delegate", want.tier, baseEffort(want.tier), reason, agent), after_main: job.relation === "after_main" };
 }
 
 /** Routes one turn: the main job's Route, whether to ask first, and the side job's Route when the prompt splits. */

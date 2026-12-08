@@ -1,10 +1,10 @@
-// engine/gate.ts: control messages are sent as written and never classified; every other prompt goes to the
-// classifier, whose clarity test picks send as written, light rewrite or full rewrite (plan/06, The gate).
-// The control checks are the prompt-enhancer plugin's, imported unchanged (plan/09, What Stage B reuses).
+// engine/gate.ts: control messages are sent as written and never classified; every other prompt gets layer 1's facts
+// for the classifier (ADR-0010). The control checks are the prompt-enhancer plugin's, imported unchanged (plan/09,
+// What Stage B reuses).
 import { gate as pluginGate, stripBypass, typedText } from "../prompt-enhancer/hooks/lib.js";
-import { endsWithQuestion, hasSecret, rewriteSkip } from "../prompt-enhancer/hooks/rewrite.js";
-import { classify, opensWithJob, RULES, type SessionContext } from "./classifier/index.ts";
-import type { ClassifierResult } from "./types.ts";
+import { endsWithQuestion, hasSecret, MAX_DRAFT_LINES, rewriteSkip } from "../prompt-enhancer/hooks/rewrite.js";
+import { opensWithJob, promptFacts, RULES, type SessionContext } from "./classifier/index.ts";
+import type { PromptFacts } from "./types.ts";
 
 export type { SessionContext };
 
@@ -31,7 +31,7 @@ export interface PassThrough {
   text: string;
 }
 
-export type Decision = { pass_through: PassThrough } | { classified: ClassifierResult };
+export type Decision = { pass_through: PassThrough } | { facts: PromptFacts };
 
 const REPLY_RE = new RegExp(RULES.gate.reply.join("|"), "i");
 // rewriteSkip() reasons Wingman honours. Not "mention": an @file prompt names its target and still gets classified.
@@ -62,8 +62,14 @@ export function controlMessage(prompt: string, ctx: SessionContext = {}): PassTh
   return skip && SKIPS.has(skip) ? pass(skip as PassReason) : null;
 }
 
-/** The gate: a control message passes through; anything else is classified. Secrets never reach the classifier. */
+/** The gate: a control message passes through; anything else gets layer 1's facts. Secrets never reach the classifier. */
 export function decide(prompt: string, ctx: SessionContext = {}): Decision {
   const pass_through = controlMessage(prompt, ctx);
-  return pass_through ? { pass_through } : { classified: classify(prompt, ctx) };
+  if (pass_through?.reason !== "too-long") return pass_through ? { pass_through } : { facts: promptFacts(prompt) };
+  // The developer (8 December 2026, "Check, never rewrite"): a long prompt is classified for the model choice and the
+  // risk floor only. rewriteSkip checks the length before pastes, so a long paste is caught here and still passes.
+  const typed = typedText(prompt).trim();
+  const paste = typed.includes("```") || typed.split("\n").length > MAX_DRAFT_LINES;
+  if (paste) return { pass_through: { reason: "paste", text: prompt } };
+  return { facts: promptFacts(prompt, true) };
 }

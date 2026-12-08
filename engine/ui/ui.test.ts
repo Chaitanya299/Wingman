@@ -3,9 +3,9 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify } from "../classifier/index.ts";
-import { keepModel, loadConfig, mergeJobs, newSession, prepare, type Ready, type SessionState } from "../pipeline.ts";
-import type { DecisionLogEvent, Tier } from "../types.ts";
+import { combine, promptFacts } from "../classifier/index.ts";
+import { keepModel, loadConfig, mergeJobs, newSession, prepare, type Config, type Ready, type SessionState } from "../pipeline.ts";
+import type { DecisionLogEvent, ModelReading, Policy, TaskType, Tier, Workflow } from "../types.ts";
 import { askScreen, autoLine, jobLines, passLine, reviewScreen } from "./screen.ts";
 import { runOnce, runSession, type IO, type SessionOptions } from "./session.ts";
 
@@ -13,6 +13,48 @@ const config = await loadConfig();
 const root = join(import.meta.dir, "..", "..");
 const fake = [process.execPath, join(root, "drivers", "fake-claude.ts")];
 const env = { PATH: process.env.PATH };
+const CLEAR = "what calls parseConfig in engine/router/index.ts?";
+const SPLIT = "list the callers of parseConfig and tidy the imports";
+
+/** Config with these workflows' policies changed (the rest stay "pass") and these types measured reliable. */
+const withPolicy = (policies: Partial<Record<Workflow, Policy>>, reliable_types: TaskType[] = []): Config => ({
+  ...config,
+  classifier: {
+    reliable_types,
+    workflows: Object.fromEntries(
+      Object.entries(config.classifier.workflows).map(([w, c]) => [w, { ...c, policy: policies[w as Workflow] ?? c.policy }]),
+    ) as Config["classifier"]["workflows"],
+  },
+});
+const BRIEF = withPolicy({ diagnose: "brief" });
+const reading = (r: Partial<ModelReading> = {}): ModelReading => ({
+  workflow: "change", task_type: null, ask: null, second_job: null, size: "small", risk_high: false, continues_previous: true, ...r,
+});
+const classified = (pr: string, r: Partial<ModelReading>, cfg: Config) => combine(pr, promptFacts(pr), reading(r), cfg.classifier);
+
+/** What the stand-in classifier reads for each prompt; anything else is a small change that continues the task. */
+const READINGS: Record<string, Partial<ModelReading>> = {
+  "fix the login": { workflow: "diagnose", ask: { slot: "symptom", question: "What happens when you try to log in?" } },
+  "fix the signup": { workflow: "diagnose", ask: { slot: "symptom", question: "What happens when you sign up?" } },
+  [CLEAR]: { workflow: "question" },
+  "what else calls parseConfig in engine/router/index.ts?": { workflow: "question" },
+  "what calls writeLog in engine/pipeline.ts?": { workflow: "question", continues_previous: false },
+  "what calls loadConfig in engine/ui/session.ts?": { workflow: "question", continues_previous: false },
+  "fix the payment webhook": { workflow: "diagnose", ask: { slot: "symptom", question: "What goes wrong with the webhook?" } },
+  [SPLIT]: { workflow: "question", task_type: "codebase_question", second_job: { task_type: "housekeeping", relation: "after_main" } },
+};
+// Stand-in for the classifier's `claude -p` call: reads the model input on stdin and replies with the strict schema's
+// structured_output for the prompt in its <prompt> tag. sh drops the call's flags, so bun never sees them.
+const CLASSIFIER = `const p = /<prompt>([\\s\\S]*)<\\/prompt>/.exec(await Bun.stdin.text())?.[1] ?? "";
+const r = { workflow: "change", task_type: null, ask: null, second_job: null, size: "small", risk_high: false,
+  continues_previous: true, ...(JSON.parse(process.env.READINGS)[p] ?? {}) };
+process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "", structured_output: r,
+  total_cost_usd: 0.001, modelUsage: { "claude-haiku-5-5": {} } }));`;
+const classifier = {
+  claude: ["sh", "-c", 'exec "$BUN" -e "$SCRIPT"', "fake"],
+  env: { ...env, BUN: process.execPath, SCRIPT: CLASSIFIER, READINGS: JSON.stringify(READINGS) },
+  timeout_ms: 4000,
+};
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), "wingman-ui-")); dirs.push(d); return d; };
 afterAll(() => dirs.forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -31,16 +73,15 @@ function scripted(lines: string[], keys: string[] = [], edits: string[] = []) {
   return { io, outs, all: () => outs.join("\n"), sent };
 }
 const opts = (events: DecisionLogEvent[] = [], extra: Partial<SessionOptions> = {}): SessionOptions => ({
-  cwd: tmp(), config, haiku: false, run: { claude: fake, env }, log: (e) => events.push(e), ...extra,
+  cwd: tmp(), config, haiku: classifier, run: { claude: fake, env }, log: (e) => events.push(e), ...extra,
 });
 const model = (argv: string[]) => argv[argv.indexOf("--model") + 1];
 const ready = (p: Awaited<ReturnType<typeof prepare>>): Ready => { if (p.kind !== "ready") throw new Error("expected ready"); return p; };
-const CLEAR = "what calls parseConfig in engine/router/index.ts?";
 
-test("review mode: a question first, then the brief with framework, model and added, sent on Enter", async () => {
+test("review mode: the model's question first, then the brief with framework, model and added, sent on Enter", async () => {
   const s = scripted(["fix the login", "the form returns 500 after submit"], ["\r"]);
   const events: DecisionLogEvent[] = [];
-  expect(await runSession(s.io, opts(events))).toBe(0);
+  expect(await runSession(s.io, opts(events, { config: BRIEF }))).toBe(0);
   const all = s.all();
   // The question comes before anything is rewritten or sent.
   expect(all.indexOf("1. ")).toBeLessThan(all.indexOf("Framework: "));
@@ -51,25 +92,61 @@ test("review mode: a question first, then the brief with framework, model and ad
   expect(turn!.prompt).toContain("<original>fix the login</original>");
   expect(events).toHaveLength(1);
   expect(events[0]!.asked_question).toBe(true);
+  expect(events[0]!.classifier_call).toMatchObject({ outcome: "ok" }); // the Ask's call, logged with the answered turn
+});
+
+test("the pass policy: the question, then the typed words and the answer, with no review screen", async () => {
+  const s = scripted(["fix the login", "the form returns 500 after submit"]);
+  await runSession(s.io, opts());
+  expect(s.all()).toContain("1. What happens when you try to log in?");
+  expect(s.all()).not.toContain("[Enter] send");
+  expect(s.all()).toContain("sent as typed (diagnose)");
+  expect(s.sent()[0]!.prompt).toBe("fix the login\nsymptom: the form returns 500 after submit");
+});
+
+test("Enter skips the model's question: the prompt still goes routed, above the risk floor, with its call logged", async () => {
+  const s = scripted([CLEAR, "fix the payment webhook", ""]);
+  const events: DecisionLogEvent[] = [];
+  await runSession(s.io, opts(events, { mode: "auto" }));
+  const [first, second] = s.sent();
+  expect(model(first!.argv)).toBe("sonnet");
+  expect(second!.prompt).toBe("fix the payment webhook"); // the skipped slot adds no line
+  expect(model(second!.argv)).toBe("opus"); // payments: the floor lifts it off the session's Sonnet
+  expect(events[1]).toMatchObject({ reason: "as typed", asked_question: true, classifier_call: { outcome: "ok" }, route: { model: "opus" } });
+});
+
+test("a second job runs on its own only from the review screen until the replay shows splitting helps (ADR-0010)", async () => {
+  const cfg = withPolicy({ question: "brief" }, ["codebase_question", "housekeeping"]);
+  const side = "housekeeping part to the helper subagent";
+  const review = scripted([SPLIT], ["\r"]);
+  await runSession(review.io, opts([], { config: cfg }));
+  expect(review.all()).toContain("2. housekeeping: Haiku (after 1)");
+  expect(review.sent()[0]!.prompt).toContain(side);
+  const auto = scripted([SPLIT]);
+  await runSession(auto.io, opts([], { config: cfg, mode: "auto" }));
+  expect(auto.sent()[0]!.prompt).not.toContain(side);
+  expect(auto.all()).not.toContain("job 2 on");
+  const run = await runOnce(SPLIT, opts([], { config: cfg }));
+  expect(JSON.parse(String(run.out.answer)).prompt).not.toContain(side);
 });
 
 test("review keys: e edits the brief, o sends the original, a switches to automatic mode", async () => {
   const edit = scripted(["fix the login", "500 after submit"], ["e", "\r"], ["MY EDITED BRIEF"]);
-  await runSession(edit.io, opts());
+  await runSession(edit.io, opts([], { config: BRIEF }));
   expect(edit.sent()[0]!.prompt).toBe("MY EDITED BRIEF");
 
   const orig = scripted(["fix the login", "500 after submit"], ["o"]);
-  await runSession(orig.io, opts());
+  await runSession(orig.io, opts([], { config: BRIEF }));
   expect(orig.sent()[0]!.prompt).toBe("fix the login");
 
   const auto = scripted(["fix the login", "500 after submit", "fix the signup", "it hangs"], ["a"]);
-  await runSession(auto.io, opts());
+  await runSession(auto.io, opts([], { config: BRIEF }));
   expect(auto.sent()).toHaveLength(2);
   expect(auto.all()).toContain("mode: auto");
   expect(auto.outs.filter((o) => o.includes("[Enter] send"))).toHaveLength(1); // no second review screen
 });
 
-test("a named model, then an unsure prompt that shifts topic: sent as typed, never rebuilt from the rules' guess (ADR-0010)", async () => {
+test("a named model, then failed classifier calls: sent as typed, never asked or rebuilt (ADR-0010)", async () => {
   const failing = { claude: ["sh", "-c", 'cat >/dev/null; printf "not json"', "fake"], env, timeout_ms: 2000 };
   const s = scripted(["/set model sonnet", CLEAR, "fix the login in src/auth.ts"]);
   const events: DecisionLogEvent[] = [];
@@ -83,12 +160,12 @@ test("a named model, then an unsure prompt that shifts topic: sent as typed, nev
   expect(s.all()).not.toContain("model: picked per turn again");
 });
 
-test("automatic mode prints one line; a clear prompt says 'sent as written: already clear'", async () => {
+test("automatic mode prints one line; a prompt under the pass policy says 'sent as typed'", async () => {
   const s = scripted(["fix the login", "500 after submit", CLEAR]);
-  await runSession(s.io, opts([], { mode: "auto" }));
+  await runSession(s.io, opts([], { mode: "auto", config: BRIEF }));
   expect(s.all()).not.toContain("[Enter] send");
   expect(s.outs.some((o) => /^\w+ · \w+ · added /.test(o))).toBe(true);
-  expect(s.all()).toContain("sent as written: already clear");
+  expect(s.all()).toContain("sent as typed (question) on Opus"); // it continues the task: no switch down mid-task
   expect(s.sent()[1]!.prompt).toBe(CLEAR);
 });
 
@@ -142,13 +219,15 @@ test("a different file where Wingman's agent goes ends the session without runni
 
 test("--no-text: the log event keeps no prompt text", async () => {
   const events: DecisionLogEvent[] = [];
-  await runSession(scripted(["fix the login", "500 after submit"], ["\r"]).io, opts(events, { no_text: true }));
+  await runSession(scripted(["fix the login", "500 after submit"], ["\r"]).io, opts(events, { no_text: true, config: BRIEF }));
   expect(events[0]).toMatchObject({ prompt_text: null, rewritten_text: null });
 });
 
 test("split jobs are numbered with their models, and m merges them into one", async () => {
   const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
-  const p = ready(await prepare(CLEAR, s, { config, classified: { ...classify(CLEAR), second_type: "housekeeping" }, haiku: false }));
+  const cfg = withPolicy({ question: "brief" }, ["codebase_question", "housekeeping"]);
+  const jobs = { workflow: "question", task_type: "codebase_question", second_job: { task_type: "housekeeping", relation: "after_main" } } as const;
+  const p = ready(await prepare(CLEAR, s, { config: cfg, classified: classified(CLEAR, jobs, cfg) }));
   expect(jobLines(p)).toEqual(["1. codebase question: Sonnet", "2. housekeeping: Haiku (after 1)"]);
   expect(reviewScreen(p, "sonnet")).toContain("[m] merge into one job");
   expect(autoLine(p, "sonnet")).toContain("job 2 on Haiku");
@@ -162,7 +241,9 @@ test("split jobs are numbered with their models, and m merges them into one", as
 test("merging a delegate split tells the main session to do the second part", async () => {
   const s = { ...newSession(), session_id: "s1", model: "opus", effort: "medium", context_tokens: 20000 } satisfies SessionState;
   const pr = "Write the changelog entry for v2.3 from the git log";
-  const p = ready(await prepare(pr, s, { config, classified: { ...classify(pr), second_type: "writing" }, haiku: false }));
+  const cfg = withPolicy({ write: "brief" }, ["housekeeping", "writing"]);
+  const jobs = { workflow: "write", task_type: "housekeeping", second_job: { task_type: "writing", relation: "after_main" } } as const;
+  const p = ready(await prepare(pr, s, { config: cfg, classified: classified(pr, jobs, cfg) }));
   expect(p.decision!.route.mode).toBe("delegate");
   const m = mergeJobs(p);
   expect(m.text).toContain("Do the writing part yourself.");
@@ -171,7 +252,7 @@ test("merging a delegate split tells the main session to do the second part", as
 
 test("a switch the developer declines stays on the session's model; on a first turn nothing is sent", async () => {
   const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 300000 } satisfies SessionState;
-  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
+  const p = ready(await prepare(CLEAR, s, { config, classified: classified(CLEAR, { workflow: "question" }, config) }));
   // An upward switch for size, not the risk floor.
   const up = { ...p, model: "opus" as const, decision: { ...p.decision!, ask: true, route: { ...p.decision!.route, mode: "switch" as const, model: "opus" as const, reason: "Switch to Opus: re-reads ~300k tokens" } } };
   const kept = keepModel(up, s, config)!;
@@ -183,19 +264,25 @@ test("a switch the developer declines stays on the session's model; on a first t
 test("screens: pass-through lines and the ask screen", async () => {
   const err = ready(await prepare("Rename getUser to fetchUser in src/api/users.ts; npm test must pass.", newSession(), { config: { ...config, allowed_models: undefined } as unknown as typeof config, haiku: false }));
   expect(passLine({ ...err, reason: "error", error: "boom" })).toBe("sent as typed: the enhancer failed (boom) on Opus");
-  const a = await prepare("fix the login", newSession(), { config, haiku: false });
+  const a = await prepare("fix the login", newSession(), { config, haiku: classifier });
   if (a.kind !== "ask") throw new Error("expected ask");
-  expect(askScreen(a)).toMatch(/^Before the turn, a few facts only you have[^\n]*\n1\. /);
+  expect(askScreen(a)).toBe("Before the turn, a few facts only you have (Enter skips one):\n1. What happens when you try to log in?");
   expect(askScreen({ ...a, questions: [], interview: true })).toContain("/interview");
+  // The facts policy adds repo facts only, so it names no framework.
+  const f = ready(await prepare(CLEAR, newSession(), { config, classified: classified(CLEAR, { workflow: "question" }, config) }));
+  expect(reviewScreen({ ...f, reason: "facts" }, null)).toContain("Framework: facts");
+  expect(autoLine({ ...f, reason: "facts" }, null)).toStartWith("facts · Sonnet");
 });
 
-test("wingman run: one scripted turn, JSON out; a prompt that needs facts goes as typed", async () => {
-  const r = await runOnce("fix the login", opts());
+test("wingman run: one scripted turn, JSON out; a question is skipped, and the turn is still routed and logged", async () => {
+  const events: DecisionLogEvent[] = [];
+  const r = await runOnce("fix the login", opts(events));
   expect(r.code).toBe(0);
-  expect(r.out).toMatchObject({ ok: true, reason: "raw", unanswered: [expect.any(String)], framework: null });
+  expect(r.out).toMatchObject({ ok: true, reason: "as typed", unanswered: ["What happens when you try to log in?"], framework: null });
   expect(JSON.parse(String(r.out.answer)).prompt).toBe("fix the login");
+  expect(events[0]).toMatchObject({ classifier_call: { outcome: "ok" }, route: { model: "opus" } }); // login: the risk floor
   const ok = await runOnce(CLEAR, opts());
-  expect(ok.out).toMatchObject({ ok: true, reason: "already clear", framework: null }); // sent as written: no framework
+  expect(ok.out).toMatchObject({ ok: true, reason: "as typed", framework: null }); // as typed: no framework
 });
 
 test("Ctrl-C during a turn cancels it and the loop goes on; Ctrl-C outside a turn leaves", async () => {
@@ -278,7 +365,7 @@ test("/set model asks for a model for the task; /set model auto undoes it; an un
 
 test("a send without a brief still shows a model switch", async () => {
   const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
-  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
+  const p = ready(await prepare(CLEAR, s, { config, classified: classified(CLEAR, { workflow: "question" }, config) }));
   const switched = { ...p, model: "opus" as const, reason: "brief too long" as const, added: [],
     decision: { ...p.decision!, route: { ...p.decision!.route, reason: "risky change stays on Opus or above" } } };
   expect(autoLine(switched, "sonnet")).toContain("switch: Sonnet → Opus (risky change stays on Opus or above)");
@@ -288,7 +375,8 @@ test("n never keeps risky work below the floor: Opus allowed or not, or after as
   const at = (model: Tier) => ({ ...newSession(), session_id: "s1", model, effort: "medium", context_tokens: 300000 }) satisfies SessionState;
   const only = (...allowed_models: Tier[]) => ({ ...config, allowed_models });
   const pr = "Write the changelog entry for v2.3 from the git log";
-  const classified = { ...classify(pr), second_type: "security" as const };
+  const cfg = withPolicy({ write: "brief" }, ["housekeeping", "security"]);
+  const c = classified(pr, { workflow: "write", task_type: "housekeeping", second_job: { task_type: "security", relation: "same_brief" } }, cfg);
   const cases: [SessionState, typeof config, Tier | null, Tier][] = [
     [at("sonnet"), config, null, "opus"], // the floor's own switch
     [at("haiku"), only("haiku", "sonnet"), null, "sonnet"], // no allowed model at Opus or above: Sonnet, asked
@@ -296,7 +384,7 @@ test("n never keeps risky work below the floor: Opus allowed or not, or after as
     [at("sonnet"), config, "fable", "fable"], // a requested Fable, asked for its re-read
   ];
   for (const [s, cfg, requested, to] of cases) {
-    const p = ready(await prepare(pr, s, { config: cfg, classified, requested, haiku: false }));
+    const p = ready(await prepare(pr, s, { config: cfg, classified: c, requested }));
     expect(p.model).toBe(to);
     expect(p.decision!.ask).toBe(true);
     expect(keepModel(p, s, cfg)).toBeNull(); // so n sends nothing
@@ -352,8 +440,8 @@ test("deny rules go with every turn, after the allow-list's rules", async () => 
 
 test("a send without a brief names no framework, even with a routing line added", async () => {
   const s = { ...newSession(), session_id: "s1", model: "sonnet", effort: "medium", context_tokens: 20000 } satisfies SessionState;
-  const p = ready(await prepare(CLEAR, s, { config, haiku: false }));
-  const routed = { ...p, reason: "already clear" as const, added: [{ tag: "side_job", text: "x", why: "y" }] };
+  const p = ready(await prepare(CLEAR, s, { config, classified: classified(CLEAR, { workflow: "question" }, config) }));
+  const routed = { ...p, reason: "as typed" as const, added: [{ tag: "side_job", text: "x", why: "y" }] };
   expect(reviewScreen(routed, "sonnet")).toContain("Framework: none");
   expect(autoLine(routed, "sonnet")).not.toContain(String(p.classified!.framework));
 });

@@ -1,35 +1,44 @@
 // engine/types.test.ts: the plan's own examples must fit the shared types (checked by tsc and bun test).
 import { expect, test } from "bun:test";
-import type { ClassifierResult, ClaudeJsonResult, PermissionMode } from "./types.ts";
+import type { ClassifierResult, ClaudeJsonResult, ModelReading, PermissionMode } from "./types.ts";
 
 // Wingman never bypasses permission checks: tsc fails here if the value ever becomes allowed.
 // @ts-expect-error bypassPermissions is left out of PermissionMode on purpose
 const never: PermissionMode = "bypassPermissions";
 void never;
 
-test("plan/06's classifier example fits ClassifierResult", () => {
+test("plan/06's example, classified as ADR-0010 describes, fits ClassifierResult", () => {
+  // No type is measured reliable yet, so task_type is null and the workflow's defaults apply; "login" hits the risk floor.
+  const reading = {
+    workflow: "diagnose",
+    task_type: "bug_fix",
+    ask: { slot: "symptom", question: "What goes wrong when you log in?" },
+    second_job: null,
+    size: "medium",
+    risk_high: false,
+    continues_previous: false,
+  } satisfies ModelReading;
   const example = {
     prompt: "fix the login",
-    clarity_score: 1,
-    gate: "full_rewrite",
-    task_type: "bug_fix",
-    second_type: null,
-    framework: "RISEN",
+    workflow: "diagnose",
+    task_type: null,
+    second_job: null,
+    ask: reading.ask,
+    policy: "pass",
+    framework: "Investigate",
     size: "medium",
-    risk: "high",
-    ambiguity: "vague",
-    context_need: "named_files",
+    risk_high: true,
+    context_need: "none",
     output_kind: "code_change",
     domain: "backend",
-    confidence: 0.82,
-    decided_by: "rules",
-    missing: ["symptom", "done_check"],
     mentions: { files: [], symbols: ["login"], has_check: false },
-    modifiers: ["ask_one_question", "guardrails", "plan_before_edit", "reviewer_pass"],
+    modifiers: ["guardrails", "plan_before_edit", "reviewer_pass", "hypotheses_first"],
     tier_hint: "opus",
-    topic_shift: false,
+    topic_shift: true,
+    long: false,
+    reading,
   } satisfies ClassifierResult;
-  expect(example.gate).toBe("full_rewrite");
+  expect(example.ask?.slot).toBe("symptom");
 });
 
 test("a result with verified-flags row 2's field names fits ClaudeJsonResult", () => {

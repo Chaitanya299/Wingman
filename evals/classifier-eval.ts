@@ -1,30 +1,22 @@
-// Classifier v2 eval (ADR-0010; steps 2 and 3): any classifier arm scored against the confirmed labels, counts only.
+// Classifier v2 eval (ADR-0010; steps 2 to 4a): any classifier arm scored against the confirmed labels, counts only.
 //   bun run evals/classifier-eval.ts [--out <dir>]          the free arms on the dev set: pass-through, rules-only, v1 frozen
-//   bun run evals/classifier-eval.ts --freeze-v1 [--from evals/runs/classifier-v1b/rows.jsonl]
-//                                       once: v1 from the rules plus step 2's recorded Haiku picks, to FROZEN_V1
-//   bun run evals/classifier-eval.ts --live [--runs N] [--claude claude]
-//                                       the live v1 arm: one Haiku call per prompt per run, one at a time (plan usage);
-//                                       with N above 1, the flip rate. Stops when the recorded cost passes STOP_COST_USD
-//                                       or after STOP_FAILS failed calls in a row.
-// Common: --prompts evals/prompts.jsonl, --out evals/runs/classifier-<stamp>, --frozen FROZEN_V1.
+// Options: --prompts evals/prompts.jsonl, --out evals/runs/classifier-<stamp>, --frozen FROZEN_V1, --frozen-rules FROZEN_RULES.
 // Every arm gives the v2 output shape (Pred) for every prompt, and score() judges them all alike against the labels
-// (task_type and the v2 columns). Each live call goes through a small wrapper (this file with --wrap) that copies the
-// call's cost and a coded failure reason, and nothing of the prompt or the reply, to a log. Output is git-ignored and
-// holds ids, labels, predictions and text hashes only, never prompt text.
+// (task_type and the v2 columns). A live arm (runLive) makes each call through a small wrapper (this file with --wrap)
+// that copies the call's cost and a coded failure reason, and nothing of the prompt or the reply, to a log. Output is
+// git-ignored and holds ids, labels, predictions and text hashes only, never prompt text.
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { classify } from '../engine/classifier/index.ts'
-import { decide, type PassReason } from '../engine/gate.ts'
-import { askHaiku, HAIKU_TIMEOUT_MS } from '../engine/pipeline.ts'
-import { rewrite } from '../engine/rewriter.ts'
-import type { ClassifierResult, TaskType } from '../engine/types.ts'
+import type { PassReason } from '../engine/gate.ts'
+import type { TaskType } from '../engine/types.ts'
 import { childEnv, loadPrompts, TASK_TYPES, type EvalPrompt } from './replay.ts'
 
 export const STOP_COST_USD = 1
 export const STOP_FAILS = 5
-/** v1, frozen once from step 2's run; read only from here afterwards, so v1 needs neither its code nor new calls. */
+/** v1 and rules-only, each frozen once from today's v1 code (steps 3 and 4a) and read only from here afterwards. */
 export const FROZEN_V1 = join(import.meta.dir, 'runs', 'classifier-v1-frozen.jsonl')
+export const FROZEN_RULES = join(import.meta.dir, 'runs', 'classifier-rules-frozen.jsonl')
 
 export type Workflow = 'change' | 'diagnose' | 'question' | 'decide_plan' | 'review' | 'write'
 export const WORKFLOWS: Workflow[] = ['change', 'diagnose', 'question', 'decide_plan', 'review', 'write']
@@ -38,11 +30,11 @@ export const WORKFLOW_OF: Record<TaskType, Workflow> = {
   code_review: 'review',
   writing: 'write', housekeeping: 'write',
 }
-const wf = (t: TaskType | null) => (t ? WORKFLOW_OF[t] : null)
 
 // ---- The v2 output shape, for the labels and for every arm ----
 
-/** One arm's answer for one prompt. sent_as_typed is set when the arm gave no classification. */
+/** One arm's answer for one prompt. sent_as_typed is set when the arm gave no classification ('needs_model': v1's
+ *  rules were unsure, in the frozen rules-only file). */
 export interface Pred {
   sent_as_typed: null | 'pass_through' | 'needs_model' | 'no_answer'
   pass_reason?: PassReason
@@ -56,7 +48,7 @@ export interface Pred {
   /** null: not measured (v1 sees no previous turn). */
   continues_previous: boolean | null
 }
-/** No classification. `extra` carries a gate pass's reason, or the risk floor an unsure prompt still gets (riskOf). */
+/** No classification. `extra` carries a gate pass's reason, or a risk floor the prompt still gets. */
 export const asTyped = (why: Exclude<Pred['sent_as_typed'], null>, extra: Partial<Pred> = {}): Pred => ({
   sent_as_typed: why, workflow: null, task_type: null, ask: null, risk_high: null, second_job: null, continues_previous: null,
   ...extra,
@@ -74,79 +66,37 @@ export function labelOf(p: EvalPrompt): Label {
     risk_high: v.risk_high ?? false, second_job: v.second_job ?? null, continues_previous: v.continues_previous ?? null }
 }
 
-// From engine/router/index.ts (RISKY_TYPES is not exported; engine/ stays unchanged).
-const RISKY_TYPES = new Set<TaskType>(['migration', 'security'])
-/** v1's high risk, the conditions of the router's floor (floorOf, plus E38's second job) but for every output, not
- *  only changes, because v2's risk_high is a meaning flag set for every workflow (proposal §3.2; the lead's call):
- *  risk "high", a risky type (migration or security), the security domain, or a risky second type. A test ties it to
- *  route() on change results, so a change to the router's floor fails there. */
-export const riskOf = (c: Pick<ClassifierResult, 'risk' | 'task_type' | 'domain' | 'second_type'>) =>
-  c.risk === 'high' || RISKY_TYPES.has(c.task_type) || c.domain === 'security' || (!!c.second_type && RISKY_TYPES.has(c.second_type))
-/** An unsure prompt goes as typed, but prepare()'s unsure() still routes the rules' result (as a change, with no second
- *  type), so the floor still lifts a risky one to Opus. A test ties it to route() through unsure()'s input. */
-export const unsureRisk = (c: ClassifierResult) => riskOf({ ...c, second_type: null })
-
-/** v1's answer on the v2 shape: the type map; an ask when rewrite() returns one (no v2 slot); riskOf; second_type with
- *  no relation; no topic measure. */
-export function v1Pred(c: ClassifierResult): Pred {
-  return {
-    sent_as_typed: null, workflow: WORKFLOW_OF[c.task_type], task_type: c.task_type,
-    ask: rewrite({ result: c }).kind === 'ask' ? { slot: null } : null,
-    risk_high: riskOf(c),
-    second_job: c.second_type ? { task_type: c.second_type, relation: null } : null,
-    continues_previous: null,
-  }
-}
-
 // ---- The arms ----
 
 /** The floor any classifier must beat: every prompt as typed. */
 export const passThroughArm = (_p: EvalPrompt): Pred => asTyped('pass_through')
 
-/** The gate and rules alone (`decide(text, {})`); an unsure rule result goes as typed. */
-export function rulesArm(p: EvalPrompt): Pred {
-  const d = decide(p.text, {})
-  if ('pass_through' in d) return asTyped('pass_through', { pass_reason: d.pass_through.reason })
-  return d.classified.decided_by === 'rules' ? v1Pred(d.classified) : asTyped('needs_model', { risk_high: unsureRisk(d.classified) })
-}
+// v1 and rules-only are read only from their frozen files. The code that made them (v1's rule scoring and its Haiku type
+// call, the v2-shape mapping with v1's risk rule, the freeze options and the live v1 arm) was removed before step 4
+// deleted v1 from engine/. Both files can be remade from the git tag classifier-v1: there, `--freeze-v1` remakes the v1
+// file, and the rules-only file is `{ id, hash: textHash(text), pred: rulesArm(prompt) }` per prompt with the tag's exports.
 
 /** A prompt's text, hashed: ties a frozen prediction to the text it was made from. */
 export const textHash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 16)
-type HaikuPick = { task_type: TaskType | null; second_type?: TaskType | null }
 export interface Frozen { id: string; hash: string; pred: Pred }
 const sameIds = (a: string[], b: string[], what: string) => {
   const [x, y] = [new Set(a), new Set(b)]
   const missing = [...x].filter((i) => !y.has(i)).length, extra = [...y].filter((i) => !x.has(i)).length
   if (missing || extra) throw new Error(`${what}: ${missing} prompt id(s) missing, ${extra} unknown`)
 }
-
-/** v1 from the rules plus recorded Haiku picks (`classify(text, { ...pick })`); no pick goes as typed, as v1 does.
- *  `picks` must hold every prompt's id and no other (a partial step-2 file is refused, not read as timeouts). */
-export function freezeV1(prompts: EvalPrompt[], picks: Map<string, HaikuPick>): Frozen[] {
-  sameIds(prompts.map((p) => p.id), [...picks.keys()], 'the recorded picks')
-  return prompts.map((p) => {
-    const frozen = (pred: Pred) => ({ id: p.id, hash: textHash(p.text), pred })
-    const d = decide(p.text, {})
-    if ('pass_through' in d) return frozen(asTyped('pass_through', { pass_reason: d.pass_through.reason }))
-    if (d.classified.decided_by === 'rules') return frozen(v1Pred(d.classified))
-    const pick = picks.get(p.id)!
-    return frozen(pick.task_type ? v1Pred(classify(p.text, { task_type: pick.task_type, second_type: pick.second_type ?? null }))
-      : asTyped('no_answer', { risk_high: unsureRisk(d.classified) }))
-  })
-}
-export function readFrozenV1(path = FROZEN_V1): Frozen[] {
+export function readFrozen(path: string): Frozen[] {
   return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Frozen)
 }
 /** The frozen predictions, refused unless they cover exactly these prompts with the same texts. */
-export function checkFrozen(prompts: EvalPrompt[], frozen: Frozen[]): Map<string, Pred> {
-  sameIds(prompts.map((p) => p.id), frozen.map((f) => f.id), 'the frozen v1 file')
+export function checkFrozen(prompts: EvalPrompt[], frozen: Frozen[], what: string): Map<string, Pred> {
+  sameIds(prompts.map((p) => p.id), frozen.map((f) => f.id), what)
   const by = new Map(frozen.map((f) => [f.id, f]))
   const changed = prompts.filter((p) => by.get(p.id)!.hash !== textHash(p.text)).length
-  if (changed) throw new Error(`the frozen v1 file: ${changed} prompt text(s) changed since the freeze`)
+  if (changed) throw new Error(`${what}: ${changed} prompt text(s) changed since the freeze`)
   return new Map(frozen.map((f) => [f.id, f.pred]))
 }
-// The v2 arm (step 4) joins here: a function from a prompt and its previous turn to a Pred, scored by score() like the
-// others. It is live, so it runs through liveRuns() and gets the latency and flip rate too.
+// The v2 arm (step 5) joins here: a LiveArm from a prompt (and its previous turn) to a Pred, run through runLive(), so
+// it is scored by score() like the others and gets the latency, the flip rate and the stop rules too.
 
 // ---- Scoring ----
 
@@ -260,15 +210,15 @@ export function scoreMarkdown(s: ArmScore): string {
   ].join('\n')
 }
 
-/** The free arms on the dev set: pass-through, rules-only and v1 frozen. Also the too-long rows, reported apart. */
-export function freeArms(prompts: EvalPrompt[], frozenRows: Frozen[]) {
-  const frozen = checkFrozen(prompts, frozenRows)
+/** The free arms on the dev set: pass-through, rules-only and v1, both frozen. Also the too-long rows, reported apart. */
+export function freeArms(prompts: EvalPrompt[], v1Rows: Frozen[], rulesRows: Frozen[]) {
+  const v1 = checkFrozen(prompts, v1Rows, 'the frozen v1 file')
+  const rules = checkFrozen(prompts, rulesRows, 'the frozen rules-only file')
   const labels = prompts.map(labelOf)
-  const rules = new Map(prompts.map((p) => [p.id, rulesArm(p)]))
   const scores = [
     score('pass-through', labels, new Map(prompts.map((p) => [p.id, passThroughArm(p)]))),
     score('rules-only', labels, rules),
-    score('v1 (frozen)', labels, frozen),
+    score('v1 (frozen)', labels, v1),
   ]
   const tooLong = labels.filter((l) => rules.get(l.id)?.pass_reason === 'too-long')
   const byWf = WORKFLOWS.map((w) => [w, tooLong.filter((l) => l.workflow === w).length] as const).filter(([, n]) => n)
@@ -280,148 +230,72 @@ export function freeArms(prompts: EvalPrompt[], frozenRows: Frozen[]) {
   return { scores, md, tooLong: tooLong.length }
 }
 
-// ---- The live v1 arm (step 2's measurement), with runs ----
+// ---- Live arms, with runs ----
 
-/** One row of a live run: ids, labels and predictions only. */
-export interface EvalRow {
-  id: string
-  label: { task_type: TaskType; workflow: Workflow; continues: boolean | null }
-  rules: { pass_through: PassReason | null; task_type: TaskType | null; decided_by: string | null }
-  haiku: { task_type: TaskType | null; second_type?: TaskType | null; outcome: 'ok' | 'timeout' | 'error'; ms: number; cost_usd: number | null }
-  /** Today's real result on the v2 shape. */
-  v1: Pred
-}
-
-export interface EvalOptions {
-  /** The command that starts Claude Code, wrapped so each call's cost is logged. Default `claude`. */
+/** A live arm: one classifier call for one prompt, made with `o.claude` (Claude Code, wrapped so the call's cost is
+ *  logged). It spawns that command itself, with childEnv, and kills it after `o.timeout_ms`. null: no usable answer. */
+export type LiveArm = (p: EvalPrompt, o: { claude: string[]; timeout_ms: number }) => Promise<Pred | null>
+/** One row of a live run: ids and predictions only. */
+export interface LiveRow { id: string; pred: Pred; outcome: 'ok' | 'timeout' | 'error'; ms: number; cost_usd: number | null }
+export interface LiveOptions {
+  /** The command that starts Claude Code. Default `claude`. */
   claude?: string[]
-  /** The wrapper's log (one JSON line per finished call). */
-  log: string
-  env?: Record<string, string | undefined>
-  timeout_ms?: number
+  timeout_ms: number
+  runs?: number
 }
 
-/** The real gate, rules and Haiku call on one row. */
-export async function evalRow(p: EvalPrompt, o: EvalOptions): Promise<EvalRow> {
-  const l = labelOf(p)
-  const row: EvalRow = {
-    id: p.id, label: { task_type: l.task_type, workflow: l.workflow, continues: l.continues_previous },
-    rules: { pass_through: null, task_type: null, decided_by: null },
-    haiku: { task_type: null, outcome: 'error', ms: 0, cost_usd: null }, v1: asTyped('no_answer'),
-  }
-  const d = decide(p.text, {})
-  if ('pass_through' in d) row.rules.pass_through = d.pass_through.reason
-  else row.rules = { pass_through: null, task_type: d.classified.task_type, decided_by: d.classified.decided_by }
-
-  // --no-env-file: a .env in the working folder never reaches the wrapper (and wrap() filters with childEnv as well).
-  const claude = [process.execPath, '--no-env-file', import.meta.path, '--wrap', o.log, p.id, ...(o.claude ?? ['claude'])]
-  const t0 = performance.now()
-  const pick = await askHaiku(p.text, { claude, env: o.env, timeout_ms: o.timeout_ms })
-  const ms = Math.round(performance.now() - t0)
-  const logged = loggedCalls(o.log).find((c) => c.id === p.id)
-  row.haiku = {
-    task_type: pick?.task_type ?? null, second_type: pick?.second_type ?? null, ms, cost_usd: logged?.cost_usd ?? null,
-    // No answer: the wrapper logs a call that finished (an error or an unreadable reply); a killed call logs nothing.
-    outcome: pick ? 'ok' : !logged && ms >= (o.timeout_ms ?? HAIKU_TIMEOUT_MS) - 50 ? 'timeout' : 'error',
-  }
-
-  if ('pass_through' in d) row.v1 = asTyped('pass_through', { pass_reason: d.pass_through.reason })
-  else if (d.classified.decided_by === 'rules') row.v1 = v1Pred(d.classified)
-  else if (pick) row.v1 = v1Pred(classify(p.text, { ...pick }))
-  else row.v1 = asTyped('no_answer', { risk_high: unsureRisk(d.classified) })
-  return row
-}
+/** One call's command: this file as a wrapper around `claude`. --no-env-file: a .env in the working folder never
+ *  reaches the wrapper (and wrap() filters with childEnv as well). */
+export const wrapped = (log: string, id: string, claude: string[]) =>
+  [process.execPath, '--no-env-file', import.meta.path, '--wrap', log, id, ...claude]
 
 type Logged = { id: string; cost_usd: number | null; is_error: boolean | null }
 function loggedCalls(log: string): Logged[] {
   return existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Logged) : []
 }
 
-/** Step 2's counts for one live run, as markdown. No prompt text. */
-export function report(rows: EvalRow[]): string {
-  const n = rows.length
-  const decidedByRules = rows.filter((r) => r.rules.decided_by === 'rules')
-  const answered = rows.filter((r) => r.haiku.outcome === 'ok')
-  const right = (rs: EvalRow[], get: (r: EvalRow) => TaskType | null) => ({
-    type: rs.filter((r) => get(r) === r.label.task_type).length,
-    workflow: rs.filter((r) => wf(get(r)) === r.label.workflow).length,
-  })
-  const ruleRight = right(decidedByRules, (r) => r.rules.task_type)
-  const haikuRight = right(answered, (r) => r.haiku.task_type)
-  const v1Right = right(rows, (r) => r.v1.task_type)
-  const ms = rows.map((r) => r.haiku.ms)
-  const costs = rows.map((r) => r.haiku.cost_usd).filter((c): c is number => c !== null)
-  const split = (cont: boolean) => {
-    const rs = answered.filter((r) => r.label.continues === cont)
-    return frac(rs.filter((r) => wf(r.haiku.task_type) === r.label.workflow).length, rs.length)
-  }
-  const cols: (Workflow | 'none')[] = [...WORKFLOWS, 'none']
-  const cell = (l: Workflow, c: Workflow | 'none') => rows.filter((r) => r.label.workflow === l && (wf(r.haiku.task_type) ?? 'none') === c).length
-  return [
-    `# Classifier v1 against the confirmed labels (${n} rows)`,
-    '',
-    '## Rules (`decide(text, {})`)',
-    `- pass through: ${rows.filter((r) => r.rules.pass_through).length}` +
-      ` (${Object.entries(count(rows.map((r) => r.rules.pass_through).filter(Boolean) as string[])).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'})`,
-    `- decide alone: ${decidedByRules.length}; need the model: ${rows.filter((r) => r.rules.decided_by === 'needs_model').length}`,
-    `- where the rules decide: type right ${frac(ruleRight.type, decidedByRules.length)}, workflow right ${frac(ruleRight.workflow, decidedByRules.length)}`,
-    '',
-    '## Haiku on every row (`askHaiku(text)`)',
-    `- answered ${answered.length}, timed out ${rows.filter((r) => r.haiku.outcome === 'timeout').length}, other failure ${rows.filter((r) => r.haiku.outcome === 'error').length}`,
-    `- on the answered rows: type right ${frac(haikuRight.type, answered.length)}, workflow right ${frac(haikuRight.workflow, answered.length)}`,
-    `- latency (ms, all calls): median ${pct(ms, 0.5) ?? '-'}, 90th percentile ${pct(ms, 0.9) ?? '-'}, max ${ms.length ? Math.max(...ms) : '-'}`,
-    `- workflow right where the prompt continues the previous turn ${split(true)}, where it does not ${split(false)}`,
-    '',
-    '## Today\'s v1, end to end',
-    `- type right ${frac(v1Right.type, n)}, workflow right ${frac(v1Right.workflow, n)}`,
-    `- sent as typed (wrong for both): ${rows.filter((r) => r.v1.sent_as_typed).length}` +
-      ` (control message ${rows.filter((r) => r.v1.sent_as_typed === 'pass_through').length}, rules unsure and no Haiku answer ${rows.filter((r) => r.v1.sent_as_typed === 'no_answer').length})`,
-    '',
-    '## Type-map ceiling',
-    `- the label's task_type maps to the label's workflow: ${frac(rows.filter((r) => WORKFLOW_OF[r.label.task_type] === r.label.workflow).length, n)}`,
-    '',
-    '## Haiku workflow confusion (rows: label, columns: predicted; none = no answer)',
-    `| label | ${cols.join(' | ')} |`,
-    `|---|${cols.map(() => '---').join('|')}|`,
-    ...WORKFLOWS.map((l) => `| ${l} | ${cols.map((c) => cell(l, c)).join(' | ')} |`),
-    '',
-    '## Cost',
-    costs.length ? `- total $${costs.reduce((a, b) => a + b, 0).toFixed(4)} over ${costs.length} of ${n} calls (a killed call logs no cost)` : '- not measured',
-    '',
-  ].join('\n')
+async function liveRow(arm: LiveArm, p: EvalPrompt, log: string, o: LiveOptions): Promise<LiveRow> {
+  const t0 = performance.now()
+  const pred = await arm(p, { claude: wrapped(log, p.id, o.claude ?? ['claude']), timeout_ms: o.timeout_ms })
+  const ms = Math.round(performance.now() - t0)
+  const logged = loggedCalls(log).find((c) => c.id === p.id)
+  // No answer: the wrapper logs a call that finished (an error or an unreadable reply); a killed call logs nothing.
+  const outcome = pred ? 'ok' : !logged && ms >= o.timeout_ms - 50 ? 'timeout' : 'error'
+  return { id: p.id, pred: pred ?? asTyped('no_answer'), outcome, ms, cost_usd: logged?.cost_usd ?? null }
 }
-const count = (xs: string[]) => xs.reduce<Record<string, number>>((a, x) => ((a[x] = (a[x] ?? 0) + 1), a), {})
 
-/** All rows, `runs` times, one call at a time, with the stop rules (over all runs). Rows are written as they finish:
- *  run 1 to rows.jsonl and calls.jsonl, run k to rows-r<k>.jsonl and calls-r<k>.jsonl. */
-export async function run(prompts: EvalPrompt[], out: string, o: Omit<EvalOptions, 'log'> & { runs?: number } = {}) {
+/** A live arm on all prompts, `runs` times, one call at a time, with the stop rules (over all runs). Rows are written
+ *  as they finish: run 1 to rows.jsonl and calls.jsonl, run k to rows-r<k>.jsonl and calls-r<k>.jsonl. */
+export async function runLive(name: string, arm: LiveArm, prompts: EvalPrompt[], out: string, o: LiveOptions) {
   // A reused folder would mix an old call log (costs, failures) into this run's rows.
   const old = existsSync(out) ? readdirSync(out).filter((f) => /^(rows|calls).*\.jsonl$/.test(f)) : []
   if (old.length) throw new Error(`${out} already holds ${old.length} rows or calls file(s): use a new --out`)
   mkdirSync(out, { recursive: true })
-  const all: EvalRow[][] = []
+  const all: LiveRow[][] = []
   let fails = 0, cost = 0, stopped: string | null = null
   for (let k = 1; k <= (o.runs ?? 1) && !stopped; k++) {
     const suffix = k === 1 ? '' : `-r${k}`
-    const log = join(out, `calls${suffix}.jsonl`)
-    const rows: EvalRow[] = []
+    const rows: LiveRow[] = []
     all.push(rows)
     for (const p of prompts) {
-      const r = await evalRow(p, { ...o, log })
+      const r = await liveRow(arm, p, join(out, `calls${suffix}.jsonl`), o)
       rows.push(r)
       writeFileSync(join(out, `rows${suffix}.jsonl`), rows.map((x) => JSON.stringify(x)).join('\n') + '\n')
-      fails = r.haiku.outcome === 'ok' ? 0 : fails + 1
-      cost += r.haiku.cost_usd ?? 0
+      fails = r.outcome === 'ok' ? 0 : fails + 1
+      cost += r.cost_usd ?? 0
       if (cost > STOP_COST_USD) { stopped = `the recorded cost passed $${STOP_COST_USD}`; break }
       if (fails >= STOP_FAILS) { stopped = `${STOP_FAILS} calls in a row failed`; break }
     }
   }
   const rows = all[0]!
   const labels = prompts.filter((p) => rows.some((r) => r.id === p.id)).map(labelOf)
-  const live = (rs: EvalRow[]): Live => ({ ms: rs.map((r) => r.haiku.ms), timeouts: rs.filter((r) => r.haiku.outcome === 'timeout').length })
-  const flips = all.length > 1 ? flipRate(all.map((rs) => new Map(rs.map((r) => [r.id, r.v1])))) : null
-  const md = report(rows) + '\n' + scoreMarkdown(score('v1 (live, run 1)', labels, new Map(rows.map((r) => [r.id, r.v1])), live(rows))) +
-    (flips ? `\n- flip rate over ${all.length} runs: workflow ${rate(flips.workflow, flips.n)}, ask ${rate(flips.ask, flips.n)}, risk ${rate(flips.risk, flips.n)}\n` : '') +
+  const live: Live = { ms: rows.map((r) => r.ms), timeouts: rows.filter((r) => r.outcome === 'timeout').length }
+  const costs = rows.map((r) => r.cost_usd).filter((c): c is number => c !== null)
+  const flips = all.length > 1 ? flipRate(all.map((rs) => new Map(rs.map((r) => [r.id, r.pred])))) : null
+  const md = scoreMarkdown(score(`${name} (live, run 1)`, labels, new Map(rows.map((r) => [r.id, r.pred])), live)) +
+    `- answered ${rows.filter((r) => r.outcome === 'ok').length}, timed out ${live.timeouts}, other failure ${rows.filter((r) => r.outcome === 'error').length}\n` +
+    `- cost (run 1): ${costs.length ? `$${costs.reduce((a, b) => a + b, 0).toFixed(4)} over ${costs.length} of ${rows.length} calls (a killed call logs no cost)` : 'not measured'}\n` +
+    (flips ? `- flip rate over ${all.length} runs: workflow ${rate(flips.workflow, flips.n)}, ask ${rate(flips.ask, flips.n)}, risk ${rate(flips.risk, flips.n)}\n` : '') +
     (stopped ? `\nStopped after ${all.length} run(s), ${all.at(-1)!.length} of ${prompts.length} rows in the last: ${stopped}.\n` : '')
   writeFileSync(join(out, 'summary.md'), md)
   return { rows, all, flips, stopped, md }
@@ -452,30 +326,18 @@ if (import.meta.main) {
   if (argv[0] === '--wrap') await wrap(argv.slice(1))
   else {
     const arg = (k: string, d: string) => (argv.includes(k) ? argv[argv.indexOf(k) + 1]! : d)
+    const refuse = (why: string) => { console.error(why); process.exit(2) }
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
     const out = resolve(arg('--out', join(import.meta.dir, 'runs', `classifier-${stamp}`)))
-    const prompts = loadPrompts(arg('--prompts', join(import.meta.dir, 'prompts.jsonl')))
-    const frozenPath = resolve(arg('--frozen', FROZEN_V1))
-    const refuse = (why: string) => { console.error(why); process.exit(2) }
+    const v1Path = resolve(arg('--frozen', FROZEN_V1))
+    const rulesPath = resolve(arg('--frozen-rules', FROZEN_RULES))
     try {
-      if (argv.includes('--freeze-v1')) {
-        if (existsSync(frozenPath)) refuse(`${frozenPath} exists: v1 is frozen once`)
-        const from = arg('--from', join(import.meta.dir, 'runs', 'classifier-v1b', 'rows.jsonl'))
-        const rows = readFileSync(from, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as EvalRow)
-        const frozen = freezeV1(prompts, new Map(rows.map((r) => [r.id, r.haiku])))
-        writeFileSync(frozenPath, frozen.map((r) => JSON.stringify(r)).join('\n') + '\n')
-        console.log(`v1 frozen for ${frozen.length} prompts from ${from} -> ${frozenPath}`)
-      } else if (argv.includes('--live')) {
-        const { stopped, md } = await run(prompts, out, { claude: arg('--claude', 'claude').split(' ').filter(Boolean), runs: Number(arg('--runs', '1')) })
-        console.log(`${md}\n-> ${out}`)
-        process.exit(stopped ? 3 : 0)
-      } else {
-        if (!existsSync(frozenPath)) refuse(`no ${frozenPath}: run --freeze-v1 once first`)
-        const { md } = freeArms(prompts, readFrozenV1(frozenPath))
-        mkdirSync(out, { recursive: true })
-        writeFileSync(join(out, 'summary.md'), md)
-        console.log(`${md}\n-> ${join(out, 'summary.md')}`)
-      }
+      const prompts = loadPrompts(arg('--prompts', join(import.meta.dir, 'prompts.jsonl')))
+      for (const f of [v1Path, rulesPath]) if (!existsSync(f)) refuse(`no ${f}: remake it from the git tag classifier-v1`)
+      const { md } = freeArms(prompts, readFrozen(v1Path), readFrozen(rulesPath))
+      mkdirSync(out, { recursive: true })
+      writeFileSync(join(out, 'summary.md'), md)
+      console.log(`${md}\n-> ${join(out, 'summary.md')}`)
     } catch (e) { refuse(String((e as Error).message)) }
   }
 }

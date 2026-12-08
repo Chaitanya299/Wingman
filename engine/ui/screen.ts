@@ -11,15 +11,19 @@ function addedTags(p: Ready): string[] {
   return [...new Set(p.added.filter((a) => a.tag !== "delegate" && a.tag !== "side_job").map((a) => a.tag.replace(/_/g, "-")))];
 }
 
+/** A brief's framework label: "facts" adds repo facts only, so it has none. */
+const frameworkOf = (p: Ready) => (p.reason === "facts" ? "facts" : p.reason === "brief" ? (p.classified?.framework ?? "none") : "none");
+
 /** Why a prompt went without a brief, in one line (checklists 6.2, 4.8). */
 export function passLine(p: Ready): string {
   const on = ` on ${Name(p.model)}`;
   switch (p.reason) {
-    case "already clear": return `sent as written: already clear${on}`;
+    case "as typed": return `sent as typed${p.classified ? ` (${label(p.classified.workflow)})` : ""}${on}`;
     case "brief too long": return `sent as typed with your answers: the brief passed 4,000 characters${on}`;
     case "rewrite refused": return `sent as typed: the rewrite failed its own check${on}`;
     case "error": return `sent as typed: the enhancer failed (${p.error ?? "unknown error"})${on}`;
-    case "unsure": return `sent as typed: the rules were unsure and Haiku gave no answer${on}`;
+    case "unsure": return `sent as typed: the classifier gave no answer${on}`;
+    case "unknown": return `sent as typed: the classifier could not tell what kind of job this is${on}`;
     case "raw": return `sent as typed (raw)${on}`;
     case "bypass": return `sent as typed (bypass)${on}`;
     case "secret": return `sent as typed: it looks like it holds a secret, so it was not classified or logged${on}`;
@@ -37,18 +41,17 @@ export function switchLine(p: Ready, current: Tier | null): string {
 export function jobLines(p: Ready): string[] {
   const s = p.decision?.side;
   const c = p.classified;
-  if (!s || !c?.second_type) return [];
+  if (!s || !c?.second_job) return [];
   return [
-    `1. ${label(c.task_type)}: ${Name(p.decision!.route.model)}`,
-    `2. ${label(c.second_type)}: ${Name(s.model)}${s.after_main ? " (after 1)" : " (alongside 1)"}`,
+    `1. ${label(c.task_type ?? c.workflow)}: ${Name(p.decision!.route.model)}`,
+    `2. ${label(c.second_job.task_type)}: ${Name(s.model)}${s.after_main ? " (after 1)" : " (alongside 1)"}`,
   ];
 }
 
 /** Review mode (checklist 4.1, 5.7): framework, model, what was added, the text, then the keys. */
 export function reviewScreen(p: Ready, current: Tier | null): string {
   const tags = addedTags(p);
-  const framework = p.reason === "brief" ? (p.classified?.framework ?? "none") : "none"; // as written: no framework
-  const head = [`Framework: ${framework}`, `Model: ${Name(p.model)}`];
+  const head = [`Framework: ${frameworkOf(p)}`, `Model: ${Name(p.model)}`];
   if (tags.length) head.push(`Added: ${tags.join(", ")}`);
   const jobs = jobLines(p);
   const lines = [head.join(" · ")];
@@ -65,12 +68,13 @@ export function reviewScreen(p: Ready, current: Tier | null): string {
 
 /** Automatic mode's one line (checklist 12.3): framework, model and what was added. */
 export function autoLine(p: Ready, current: Tier | null): string {
-  if (p.pass_through || !p.classified || (p.reason !== "brief" && !p.added.length)) {
+  const briefed = p.reason === "brief" || p.reason === "facts";
+  if (p.pass_through || !p.classified || (!briefed && !p.added.length)) {
     const sw = switchLine(p, current); // a send without a brief can still switch models (checklist 8.6)
     return passLine(p) + (sw ? `\n${sw}` : "");
   }
   const tags = addedTags(p);
-  const parts = [...(p.reason === "brief" ? [p.classified.framework] : []), Name(p.model)]; // as written: no framework
+  const parts = [...(briefed ? [frameworkOf(p)] : []), Name(p.model)]; // as typed: no framework
   if (tags.length) parts.push(`added ${tags.join(", ")}`);
   if (p.decision?.side) parts.push(`job 2 on ${Name(p.decision.side.model)}`);
   const sw = switchLine(p, current);

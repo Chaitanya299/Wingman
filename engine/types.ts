@@ -123,11 +123,13 @@ export type TurnFailure =
 
 export type TurnOutcome = { ok: true; turn: TurnResult } | { ok: false; error: TurnFailure };
 
-// ---- Classifier (plan/06, Classifier output) ----
+// ---- Classifier (ADR-0010: facts from rules, meaning from one model call, a pure function decides) ----
 
-export type Gate = "send_as_written" | "light_rewrite" | "full_rewrite";
+/** The six workflows (ADR-0010). Each one sets the rewrite policy, the routing defaults and which questions may be asked. */
+export type Workflow = "change" | "diagnose" | "question" | "decide_plan" | "review" | "write";
 
-/** The 20 task types in plan/06's table, in its order. */
+/** The 20 task types in plan/06's table, in its order. A type refines routing and the template only where it is measured
+ *  reliable (ADR-0010). */
 export type TaskType =
   | "quick_edit"
   | "bug_fix"
@@ -154,14 +156,13 @@ export type Framework = "RTF" | "RISEN" | "CRISPE" | "CO-STAR" | "Investigate" |
 
 /**
  * Brief changes from plan/06's axis rules, the only names the classifier emits and the rewriter reads.
- * Rule 1 vague: ask_one_question, or interview for large work. Rule 2 risk high: guardrails, plan_before_edit,
+ * Rule 1 vague: interview for large work (the one question itself is `ClassifierResult.ask`). Rule 2 risk high: guardrails, plan_before_edit,
  * reviewer_pass. Rule 3 size large: plan_step, subagents. Rule 4 context: scout_first (whole repo),
  * docs_lookup (outside docs). Rule 6 hard reasoning: hypotheses_first. Rule 5 (example file) comes from the
  * pipeline's input and rule 7 (role line) from `domain`, so neither is a modifier. Per-type wording lives in
  * the framework templates, not here.
  */
 export type Modifier =
-  | "ask_one_question"
   | "interview"
   | "guardrails"
   | "plan_before_edit"
@@ -172,42 +173,96 @@ export type Modifier =
   | "docs_lookup"
   | "hypotheses_first";
 
-/** Facts a prompt can lack; the classifier lists them and the rewriter opens a slot or asks for each. */
-export type MissingFact =
-  | "action"
-  | "target"
-  | "scope"
-  | "done_check"
-  | "symptom"
-  | "repro"
-  | "options"
-  | "audience"
-  | "sample";
+/** What the one question may be about. `value`: something only the developer knows, such as a separator, a threshold or
+ *  a currency (sprint 3, ADR-0008). A done check and the scope are never asked. */
+export type AskSlot = "value" | "target" | "symptom" | "repro" | "options" | "audience" | "sample";
 
+/** What a prompt with no question gets, per workflow (config [workflows]): "pass" sends it as typed; "facts" adds repo
+ *  facts only (pointers, the check commands) with no rewording; "brief" is the framework brief. Every workflow is "pass"
+ *  until the P1-7 replay sets it. */
+export type Policy = "pass" | "facts" | "brief";
+
+export type Size = "tiny" | "small" | "medium" | "large";
+export type Domain = "frontend" | "backend" | "data" | "infra" | "security" | "docs" | "tooling";
+export type ContextNeed = "none" | "named_files" | "whole_repo" | "outside_docs";
+export type OutputKind = "code_change" | "answer" | "plan" | "document" | "command";
+/** What a second job needs from the main one: its result, nothing (it runs alongside), or its context (one brief). */
+export type Relation = "after_main" | "independent" | "same_brief";
+
+/** Layer 1: what the rules find in the prompt, with no model call. It is all a turn has when the model call fails. */
+export interface PromptFacts {
+  mentions: { files: string[]; symbols: string[]; has_check: boolean };
+  /** The keyword risk floor: auth, payments, data deletion, migrations, production config. No model can lower it. */
+  risk_keywords: boolean;
+  context_need: ContextNeed;
+  /** From file types and domain words; null when nothing points to one. */
+  domain: Domain | null;
+  /** The prompt asks for a command to be run. */
+  command: boolean;
+  /** Two action clauses: a hint for the model, never a decision. */
+  two_actions: boolean;
+  /** Over the length limit. The developer (8 December 2026, "Check, never rewrite"): classified for the model and the risk
+   *  floor only, never asked about or rewritten. */
+  long: boolean;
+}
+
+/** Layer 2: the model's answer after strict validation (exact keys, enum values, a one-line question of at most 160
+ *  characters). Anything else is a failed call, and the prompt goes as typed. */
+export interface ModelReading {
+  workflow: Workflow | "unknown";
+  task_type: TaskType | null;
+  ask: { slot: AskSlot; question: string } | null;
+  second_job: { task_type: TaskType; relation: Relation } | null;
+  size: Size;
+  risk_high: boolean;
+  continues_previous: boolean;
+}
+
+/** Layer 3: the combiner's decision from the facts, the reading and config; the rewriter and the router act on it. A
+ *  failed model call has none, and the prompt goes as typed (checklist 4.8). */
 export interface ClassifierResult {
   prompt: string;
-  /** 0 to 5: 5 sends as written, 3 or 4 a light rewrite, 0 to 2 a full rewrite. */
-  clarity_score: number;
-  gate: Gate;
-  task_type: TaskType;
-  second_type: TaskType | null;
+  /** "unknown": the model could not tell. The prompt goes as typed on the session's model. */
+  workflow: Workflow | "unknown";
+  /** The model's type, only when it fits the workflow and is measured reliable (config [classifier] reliable_types);
+   *  otherwise null. The model's own pick is in `reading`. */
+  task_type: TaskType | null;
+  /** A second job, under task_type's rule. */
+  second_job: { task_type: TaskType; relation: Relation } | null;
+  /** The one question: a slot the workflow allows and the prompt doesn't already name. Never on a long prompt. */
+  ask: { slot: AskSlot; question: string } | null;
+  /** The workflow's policy; always "pass" on a long prompt and on "unknown". */
+  policy: Policy;
+  /** The type's framework when task_type is set, else the workflow's. The "brief" policy uses it. */
   framework: Framework;
-  size: "tiny" | "small" | "medium" | "large";
-  risk: "low" | "medium" | "high";
-  ambiguity: "clear" | "partly_clear" | "vague";
-  context_need: "none" | "named_files" | "whole_repo" | "outside_docs";
-  output_kind: "code_change" | "answer" | "plan" | "document" | "command";
-  domain: "frontend" | "backend" | "data" | "infra" | "security" | "docs" | "tooling";
-  /** 0 to 1. Below 0.7, or a close second type, means `decided_by: "needs_model"`. */
-  confidence: number;
-  decided_by: "rules" | "needs_model" | "haiku";
-  /** Facts the rewriter must ask for or fill. */
-  missing: MissingFact[];
-  mentions: { files: string[]; symbols: string[]; has_check: boolean };
-  /** Brief changes from the axes, in plan/06 rule order. */
+  size: Size;
+  /** The model's risk_high OR the keyword floor. */
+  risk_high: boolean;
+  context_need: ContextNeed;
+  output_kind: OutputKind;
+  domain: Domain;
+  mentions: PromptFacts["mentions"];
+  /** Brief changes, in plan/06 rule order. Only the "brief" policy uses them. */
   modifiers: Modifier[];
   tier_hint: Tier;
+  /** Not a continuation of the previous turn: the reading's continues_previous, negated. */
   topic_shift: boolean;
+  long: boolean;
+  /** The model's validated answer, for the log and the eval. */
+  reading: ModelReading;
+}
+
+/** The classifier's model call, for the decision log (ADR-0010, Logging). A new model_id or version reruns the
+ *  classifier eval. */
+export interface ClassifierCall {
+  outcome: "ok" | "timeout" | "error" | "invalid";
+  ms: number;
+  /** The call's total_cost_usd; 0 when Claude Code reported none. */
+  cost_usd: number;
+  /** The model `haiku` resolved to (the modelUsage key); null when the call reported none. */
+  model_id: string | null;
+  /** A hash of the system prompt plus the schema (engine/classifier's CLASSIFIER_VERSION). */
+  version: string;
 }
 
 // ---- Router, context manager, decision log (plan/09, Data contracts) ----
@@ -241,17 +296,19 @@ export interface LedgerEntry {
 export interface DecisionLogEvent {
   session_id: string;
   turn_id: string;
-  /** null when the prompt went as typed without a usable classification: control messages, secrets, `--raw`, and an
-   *  "unsure" turn (ADR-0010; `reason` tells them apart). */
+  /** null when the prompt went as typed without a classification: control messages, secrets, `--raw`, and a failed model
+   *  call (ADR-0010; `reason` tells them apart). */
   classifier: Omit<ClassifierResult, "prompt"> | null;
+  /** The classifier's model call, failed ones included; null when none was made (control messages, secrets, `--raw`). */
+  classifier_call: ClassifierCall | null;
   /** null when routing is off (`--raw`). */
   route: Route | null;
   chars_added: number;
   enhancer_latency_ms: number;
   /** True when the prompt was sent as written. */
   pass_through: boolean;
-  /** Why it went as it did: a gate pass reason, "raw", "error", "unsure", "already clear", "brief", "brief too long" or
-   *  "rewrite refused" (pipeline.ts `Ready.reason`). A short name, never prompt text. */
+  /** Why it went as it did: a gate pass reason, "raw", "error", "unsure", "unknown", "as typed", "facts", "brief",
+   *  "brief too long" or "rewrite refused" (pipeline.ts `Ready.reason`). A short name, never prompt text. */
   reason: string;
   /** True when Wingman asked the developer a question before the turn. */
   asked_question: boolean;

@@ -1,13 +1,12 @@
 // frameworks/slots.ts: the shape every framework template shares, and the wording helpers they reuse.
-// Slot schema: docs/sprint4/plan/06-classifier-and-frameworks.md (The slot schema).
-import type { ClassifierResult, Framework, MissingFact, TaskType } from "../engine/types.ts";
+// Slot schema: docs/sprint4/plan/06-classifier-and-frameworks.md (The slot schema), cut to ADR-0010: a slot opens
+// from the developer's answer to the one question, or is one of the framework's own steps.
+import type { AskSlot, ClassifierResult, Framework, TaskType, Workflow } from "../engine/types.ts";
 
 /** What a template may read. Every value comes from the developer or the local repo; nothing is made up. */
 export interface Ctx {
   result: ClassifierResult;
-  /** A full rewrite, so the framework's own steps (`Slot.full`) are in the brief too. */
-  full: boolean;
-  /** The developer's answers to questions, keyed by the slot's tag. An empty answer means asked and skipped. */
+  /** The developer's answers, keyed by the question's slot. An empty answer means asked and skipped. */
   answers: Record<string, string>;
   /** Up to five pointers from the context manager: bare repo paths, optionally with :line; the rewriter drops anything else. */
   pointers: string[];
@@ -22,16 +21,11 @@ export interface Ctx {
 export interface Slot {
   /** The tag the slot prints as, e.g. "done_when". */
   tag: string;
-  /** Opens the slot when the classifier lists one of these facts in `missing`, in any rewrite. Only these
-   *  facts are ever asked about. A slot without `when` fills from an answer or as a full rewrite's own step. */
-  when?: MissingFact[];
-  /** Opens the slot on every full rewrite: the framework's own steps, which the prompt never has. */
-  full?: true;
-  /** No value and no answer yet: ask `ask` instead of guessing. `true` for every task type, or a list. */
-  required?: true | TaskType[];
-  /** The question for this slot, in the developer's terms; `ASK` for its fact when unset. */
-  ask?: string;
-  /** The wording; null or false when this task type has nothing to add here. */
+  /** Takes the developer's answer to the question about one of these slots. Only an answer opens it on its own. */
+  when?: AskSlot[];
+  /** One of the framework's own steps: in every brief, from `fill`, unless an answer took the slot. */
+  step?: true;
+  /** The wording; null or false when this kind of task has nothing to add here. */
   fill?: (c: Ctx) => string | null | false;
   /** Shown on the review screen next to what was added. */
   why: string;
@@ -42,12 +36,10 @@ export interface Template {
   slots: Slot[];
 }
 
-/** The question for each fact a prompt can lack, unless the slot words its own. */
-export const ASK: Record<MissingFact, string> = {
-  action: "What exactly do you want done?",
+/** The template question per slot: used when the classifier's own wording fails the question check. */
+export const ASK: Record<AskSlot, string> = {
+  value: "What exact value should it use (for example a separator, a threshold or a currency)?",
   target: "Which file, function or command is this about?",
-  scope: "What should this change leave alone?",
-  done_check: "How will you know it works: a test, a command, or the output you expect?",
   symptom: "What goes wrong, and when? Paste the error if there is one.",
   repro: "How do you make it happen?",
   options: "Which options are you choosing between?",
@@ -62,39 +54,47 @@ export const runs = (c: Ctx) => (c.checks.length ? c.checks.map((x) => `\`${x}\`
 export const passes = (c: Ctx, fallback: string) =>
   c.checks.length === 1 ? `${runs(c)} passes` : c.checks.length ? `${runs(c)} pass` : fallback;
 
-export const task = (c: Ctx) => c.result.task_type;
+// task_type is null unless the type is measured reliable (ADR-0010), so the wording falls back to the type the
+// workflow usually means. A change has no single usual type; its templates keep generic wording for null.
+const USUAL: Partial<Record<Workflow | "unknown", TaskType>> = { diagnose: "debug", question: "codebase_question", review: "code_review" };
+
+/** The type the wording follows: the measured type, else the workflow's usual one, else null. */
+export const task = (c: Ctx): TaskType | null => c.result.task_type ?? USUAL[c.result.workflow] ?? null;
 
 /** The prompt asks for a code change; a question, plan or document gets no build steps. */
 export const code = (c: Ctx) => c.result.output_kind === "code_change";
 /** It changes something: code, or a command it runs. */
 export const changes = (c: Ctx) => code(c) || c.result.output_kind === "command";
 
-/** This task type's wording from a table, or null when the table has none. */
-export const byTask = (c: Ctx, table: Partial<Record<TaskType, string>>) => table[task(c)] ?? null;
+/** This task type's wording from a table, or null when the table has none or there is no type. */
+export const byTask = (c: Ctx, table: Partial<Record<TaskType, string>>) => {
+  const t = task(c);
+  return t ? (table[t] ?? null) : null;
+};
 
 // Slots most frameworks share. Each template lists them where it wants them.
-
-/** The action, asked for when the prompt had none or two (`action` missing). */
-export const goal = (ask: string): Slot => ({ tag: "goal", when: ["action"], required: true, ask, why: "no single clear action" });
 
 export const pointers: Slot = {
   tag: "pointers",
   when: ["target"],
-  full: true,
+  step: true,
   fill: (c) => (c.pointers.length ? c.pointers.join(" ") : null),
   why: "where to look, from the pointer index",
 };
 
 export const example: Slot = {
   tag: "example",
-  full: true,
+  step: true,
   fill: (c) => (c.example_file ? `Follow the pattern in \`${c.example_file}\`.` : null),
   why: "a file in the repo that already does this",
 };
 
-export const symptom: Slot = {
-  tag: "symptom",
-  when: ["symptom"],
-  required: true,
-  why: "no symptom in the prompt",
-};
+export const symptom: Slot = { tag: "symptom", when: ["symptom"], why: "what goes wrong, from your answer" };
+
+/** The check step. Left out when the prompt already names a check (the rules' `has_check`). */
+export const doneWhen = (fill: (c: Ctx) => string | null | false): Slot => ({
+  tag: "done_when",
+  step: true,
+  fill: (c) => !c.result.mentions.has_check && fill(c),
+  why: "no check in the prompt",
+});

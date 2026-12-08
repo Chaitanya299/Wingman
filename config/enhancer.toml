@@ -21,3 +21,54 @@ ask_above_tokens = 100000
 # [prices.haiku]
 # input = 
 # output = 
+
+# ---- Classifier v2 (ADR-0010). Read by engine/classifier's parseClassifierConfig(); a bad value stops Wingman. ----
+# [workflows.<name>]: per workflow, what a prompt with no question gets.
+#   policy:    "pass" sends it as typed, "facts" adds repo facts only, "brief" the framework brief. All "pass" until
+#              the P1-7 replay sets them.
+#   tier:      the model when no task type is measured reliable. The combiner lifts a large change to Opus; the router
+#              applies the risk floor after that.
+#   framework: the brief's framework when no task type is measured reliable.
+#   domain:    the role line when the prompt's words name no domain.
+# PROPOSED defaults (step 4b): tier is the one most of the workflow's types have in engine/classifier/rules.json, a tie
+# going to the higher; domain likewise, write's docs-or-tooling tie going to docs (writing).
+
+[workflows.change]
+policy = "pass"
+tier = "sonnet"
+framework = "RISEN"
+domain = "backend"
+
+[workflows.diagnose]
+policy = "pass"
+tier = "opus"
+framework = "Investigate"
+domain = "backend"
+
+[workflows.question]
+policy = "pass"
+tier = "sonnet"
+framework = "RTF"
+domain = "backend"
+
+[workflows.decide_plan]
+policy = "pass"
+tier = "opus"
+framework = "CRISPE"
+domain = "backend"
+
+[workflows.review]
+policy = "pass"
+tier = "opus"
+framework = "RTF"
+domain = "backend"
+
+[workflows.write]
+policy = "pass"
+tier = "sonnet"
+framework = "CO-STAR"
+domain = "docs"
+
+[classifier]
+# Task types measured reliable (step 5). Only these set task_type and second_job; empty until then, so both stay null.
+reliable_types = []
