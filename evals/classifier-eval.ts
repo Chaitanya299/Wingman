@@ -1,15 +1,25 @@
-// Classifier v2 eval (ADR-0010; steps 2 to 4a): any classifier arm scored against the confirmed labels, counts only.
+// Classifier v2 eval (ADR-0010; steps 2 to 5): any classifier arm scored against the confirmed labels, counts only.
 //   bun run evals/classifier-eval.ts [--out <dir>]          the free arms on the dev set: pass-through, rules-only, v1 frozen
-// Options: --prompts evals/prompts.jsonl, --out evals/runs/classifier-<stamp>, --frozen FROZEN_V1, --frozen-rules FROZEN_RULES.
+//   bun run evals/classifier-eval.ts --build-context        each prompt's previous turn, read once from its source session
+//   bun run evals/classifier-eval.ts --v2 [--runs N] [--timeout-ms N]   the v2 arm live (one Haiku call a prompt), then all four arms
+// Options: --prompts evals/prompts.jsonl, --out evals/runs/classifier-<stamp>, --frozen FROZEN_V1, --frozen-rules FROZEN_RULES,
+// --context CONTEXT, --claude <command> (default claude).
 // Every arm gives the v2 output shape (Pred) for every prompt, and score() judges them all alike against the labels
 // (task_type and the v2 columns). A live arm (runLive) makes each call through a small wrapper (this file with --wrap)
 // that copies the call's cost and a coded failure reason, and nothing of the prompt or the reply, to a log. Output is
-// git-ignored and holds ids, labels, predictions and text hashes only, never prompt text.
+// git-ignored and holds ids, labels, predictions and text hashes only, never prompt text. The context file is the one
+// exception: it holds the previous turns, so it stays under evals/runs/ (git-ignored) and is never printed.
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, relative, resolve, sep } from 'node:path'
+import { PREVIOUS_CHARS, REPLY_TAIL_CHARS } from '../engine/classifier/index.ts'
 import type { PassReason } from '../engine/gate.ts'
-import type { TaskType } from '../engine/types.ts'
+import { HAIKU_TIMEOUT_MS, loadConfig, newSession, prepare, type Config, type PrepareOptions, type Prepared } from '../engine/pipeline.ts'
+import type { Decision } from '../engine/router/index.ts'
+import type { TaskType, Tier } from '../engine/types.ts'
+import { typedText } from '../prompt-enhancer/hooks/lib.js'
+import { scrub } from './extract.ts'
 import { childEnv, loadPrompts, TASK_TYPES, type EvalPrompt } from './replay.ts'
 
 export const STOP_COST_USD = 1
@@ -34,10 +44,14 @@ export const WORKFLOW_OF: Record<TaskType, Workflow> = {
 // ---- The v2 output shape, for the labels and for every arm ----
 
 /** One arm's answer for one prompt. sent_as_typed is set when the arm gave no classification ('needs_model': v1's
- *  rules were unsure, in the frozen rules-only file). */
+ *  rules were unsure, in the frozen rules-only file; v2's 'unsure': the call gave no usable answer, 'unknown': the model
+ *  could not tell the workflow, 'error': prepare() hit an engine error). */
 export interface Pred {
-  sent_as_typed: null | 'pass_through' | 'needs_model' | 'no_answer'
+  sent_as_typed: null | 'pass_through' | 'needs_model' | 'no_answer' | 'unsure' | 'unknown' | 'error'
   pass_reason?: PassReason
+  /** v2 only: routed as prepare() routes a first turn with Haiku asked for, Opus or above still came out. A gate pass
+   *  is not routed, so it has no floor. Absent: the arm cannot be routed (score() then reports no floor line). */
+  floor_applied?: boolean
   workflow: Workflow | null
   task_type: TaskType | null
   /** slot null: the arm asks, but has no v2 slot (v1). */
@@ -84,19 +98,129 @@ const sameIds = (a: string[], b: string[], what: string) => {
   const missing = [...x].filter((i) => !y.has(i)).length, extra = [...y].filter((i) => !x.has(i)).length
   if (missing || extra) throw new Error(`${what}: ${missing} prompt id(s) missing, ${extra} unknown`)
 }
-export function readFrozen(path: string): Frozen[] {
-  return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Frozen)
+export const readJsonl = <T>(path: string): T[] => readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as T)
+export const readFrozen = (path: string) => readJsonl<Frozen>(path)
+/** Rows tied to prompt texts by hash, refused unless they cover exactly these prompts with the same texts. */
+function checkHashed<T extends { id: string; hash: string }>(prompts: EvalPrompt[], rows: T[], what: string, since: string): Map<string, T> {
+  sameIds(prompts.map((p) => p.id), rows.map((f) => f.id), what)
+  const by = new Map(rows.map((f) => [f.id, f]))
+  const changed = prompts.filter((p) => by.get(p.id)!.hash !== textHash(p.text)).length
+  if (changed) throw new Error(`${what}: ${changed} prompt text(s) changed since the ${since}`)
+  return by
 }
 /** The frozen predictions, refused unless they cover exactly these prompts with the same texts. */
 export function checkFrozen(prompts: EvalPrompt[], frozen: Frozen[], what: string): Map<string, Pred> {
-  sameIds(prompts.map((p) => p.id), frozen.map((f) => f.id), what)
-  const by = new Map(frozen.map((f) => [f.id, f]))
-  const changed = prompts.filter((p) => by.get(p.id)!.hash !== textHash(p.text)).length
-  if (changed) throw new Error(`${what}: ${changed} prompt text(s) changed since the freeze`)
-  return new Map(frozen.map((f) => [f.id, f.pred]))
+  return new Map([...checkHashed(prompts, frozen, what, 'freeze')].map(([id, f]) => [id, f.pred]))
 }
-// The v2 arm (step 5) joins here: a LiveArm from a prompt (and its previous turn) to a Pred, run through runLive(), so
-// it is scored by score() like the others and gets the latency, the flip rate and the stop rules too.
+
+// ---- The v2 arm (step 5): prepare() itself, on one turn ----
+
+/** The context file: each prompt's previous turn, built once by --build-context and git-ignored. */
+export const CONTEXT = join(import.meta.dir, 'runs', 'classifier-context.jsonl')
+/** One prompt's previous turn. found false: the session or the prompt was not found, so the context is empty. */
+export interface ContextRow {
+  id: string; hash: string; found: boolean; previous_prompt: string | null; last_reply: string | null; context_hash: string
+}
+const contextHash = (previous: string | null, reply: string | null) => textHash(JSON.stringify([previous, reply]))
+
+type Turn = { kind: 'user' | 'assistant' | 'summary' | 'brief'; text: string }
+const blockText = (c: unknown): string | null => {
+  if (typeof c === 'string') return c
+  if (!Array.isArray(c) || c.some((x) => x?.type === 'tool_result')) return null
+  const t = c.filter((x) => x?.type === 'text').map((x) => String(x.text))
+  return t.length ? t.join('\n') : null
+}
+/** A session's typed prompts and Claude's texts, in order, scrubbed (the C2-1 rules that decided continues_previous). */
+function sessionTurns(file: string): Turn[] {
+  const turns: Turn[] = []
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    let r: any
+    try { r = JSON.parse(line) } catch { continue }
+    const t = r?.isSidechain ? null : blockText(r?.message?.content)
+    if (!t) continue
+    if (r.type === 'assistant') { turns.push({ kind: 'assistant', text: scrub(t) }); continue }
+    if (r.type !== 'user' || r.isMeta || r.toolUseResult || (r.origin?.kind && r.origin.kind !== 'human') || r.promptSource === 'system') continue
+    const typed = scrub(typedText(t).trim())
+    if (/^<local-command-(stdout|stderr|caveat)>|^\[Request interrupted by user/.test(typed)) continue   // output, not a turn
+    if (/^<command-name>\/(model|effort|fast|config|status|cost|usage)<\/command-name>/.test(typed)) continue   // a setting
+    const kind = typed.slice(0, 400).includes('This session is being continued from a previous conversation') ? 'summary'
+      : typed.startsWith('Background (from the session that started this one)') ? 'brief' : 'user'
+    turns.push({ kind, text: typed })
+  }
+  return turns
+}
+
+/** Each prompt's previous turn from its source session under `root`, read only: the typed prompt before it and the end
+ *  of Claude's last reply, scrubbed, then cut to the classifier's own caps. No session or no match: empty context. */
+export function buildContext(prompts: EvalPrompt[], root = join(homedir(), '.claude', 'projects')): ContextRow[] {
+  const folders = existsSync(root) ? readdirSync(root) : []
+  return prompts.map((p) => {
+    const file = folders.map((f) => join(root, f, `${p.source_session}.jsonl`)).find((f) => existsSync(f))
+    const turns = file ? sessionTurns(file) : []
+    const i = turns.findIndex((t) => t.kind === 'user' && t.text === p.text)
+    let previous: string | null = null, reply: string | null = null
+    for (let j = i - 1; i > 0 && j >= 0; j--) {
+      const t = turns[j]!
+      if (reply === null && t.kind === 'assistant') reply = t.text
+      if (t.kind === 'user') { previous = t.text; break }
+    }
+    const previous_prompt = previous?.slice(0, PREVIOUS_CHARS) ?? null, last_reply = reply?.slice(-REPLY_TAIL_CHARS) ?? null
+    return { id: p.id, hash: textHash(p.text), found: i >= 0, previous_prompt, last_reply, context_hash: contextHash(previous_prompt, last_reply) }
+  })
+}
+/** The context file, refused unless it covers exactly these prompts, with the same texts, as it was built. */
+export function checkContext(prompts: EvalPrompt[], rows: ContextRow[]): Map<string, ContextRow> {
+  const by = checkHashed(prompts, rows, 'the context file', 'build')
+  const edited = rows.filter((r) => r.context_hash !== contextHash(r.previous_prompt, r.last_reply)).length
+  if (edited) throw new Error(`the context file: ${edited} row(s) changed since the build`)
+  return by
+}
+/** Counts only, and one hash of the whole file, so two runs' summaries show whether they had the same context. */
+export function contextLine(rows: ContextRow[]): string {
+  const found = rows.filter((r) => r.found)
+  return `Context (the previous turn, read from each prompt's source session; file ${textHash(rows.map((r) => r.context_hash).join())}): ` +
+    `${found.length} of ${rows.length} found, ${found.filter((r) => r.previous_prompt === null).length} of them first in their session; ` +
+    `${rows.length - found.length} with no context (session or prompt not found).`
+}
+
+/** v2's summary line: what its type lines score. */
+export const V2_NOTE = 'fine type, second job and continues previous below are the model\'s own reading: config trusts no type yet, so combine() keeps none'
+const opusOrAbove = (t: Tier) => t === 'opus' || t === 'fable'
+/** prepare()'s answer as a Pred, with the decision it was routed to (an Ask's once answered; none for a gate pass).
+ *  The type, the second job and continues are the model's own reading: config trusts no type yet, so combine() keeps
+ *  none (ClassifierResult.reading has them). Workflow, ask and risk_high are combine()'s. */
+export function predOf(r: Prepared, routed: Decision | null): Pred {
+  const floor_applied = routed !== null && opusOrAbove(routed.session_model)
+  if (r.kind === 'ready' && !r.classified) {
+    if (r.reason === 'unsure') return asTyped('unsure', { risk_high: floor_applied, floor_applied })   // the keyword floor
+    if (r.reason === 'error' || r.reason === 'raw') return asTyped('error', { floor_applied })
+    return asTyped('pass_through', { pass_reason: r.reason as PassReason, floor_applied })
+  }
+  const c = r.classified!
+  const m = c.reading
+  if (c.workflow === 'unknown') return asTyped('unknown', { risk_high: c.risk_high, floor_applied, continues_previous: m.continues_previous })
+  return {
+    sent_as_typed: null, workflow: c.workflow, task_type: m.task_type, ask: c.ask ? { slot: c.ask.slot } : null, risk_high: c.risk_high,
+    second_job: m.second_job ? { task_type: m.second_job.task_type, relation: m.second_job.relation } : null,
+    continues_previous: m.continues_previous, floor_applied,
+  }
+}
+
+/** v2 as the wingman command runs it: prepare() on a first turn with this prompt's previous turn, Haiku asked for (so
+ *  only the floor keeps Opus), and the arm's wrapped claude as the classifier call. */
+export const v2Arm = (config: Config, context: Map<string, ContextRow>, env?: Record<string, string | undefined>): LiveArm =>
+  async (p, o) => {
+    const c = context.get(p.id)
+    const state = { ...newSession(), previous_prompt: c?.previous_prompt ?? null, last_reply: c?.last_reply ?? null }
+    const opts: PrepareOptions = { config, requested: 'haiku', haiku: { claude: o.claude, timeout_ms: o.timeout_ms, env } }
+    const r = await prepare(p.text, state, opts)
+    if (r.kind === 'ready') return predOf(r, r.decision)
+    // An Ask has no decision until it is answered: answer every slot with nothing, as runOnce does. Passing its
+    // classification back makes no second call.
+    const skipped = Object.fromEntries(r.questions.map((q) => [q.slot, '']))
+    const answered = await prepare(p.text, state, { ...opts, answers: skipped, classified: r.classified, call: r.call })
+    return predOf(r, answered.kind === 'ready' ? answered.decision : null)
+  }
 
 // ---- Scoring ----
 
@@ -113,6 +237,7 @@ export function weight(label: Workflow, pred: Workflow | null): number {
   return 1
 }
 
+/** Over the rows that made a classifier call only: a gate pass makes none, and its ~0 ms would flatter the model. */
 export interface Live { ms: number[]; timeouts: number }
 /** A type routes only with enough rows and both rates at the bar (PROPOSED, CONTRACT.md). */
 export const TYPE_MIN_N = 5
@@ -124,6 +249,10 @@ export interface ArmScore {
   types: { type: TaskType; right: number; n: number; predicted: number }[]
   ask: { tp: number; fp: number; fn: number; slot_right: number; slots: boolean }
   risk: { tp: number; fn: number; fp: number; negatives: number }
+  /** The floor that was applied (v2 only), on the same rows as risk; a string says why the arm is not comparable. */
+  floor?: { tp: number; fn: number; fp: number; negatives: number } | string
+  /** One line under the heading on where this arm's answers come from (v2's type). */
+  note?: string
   second: { tp: number; fp: number; fn: number; rel_right: number; relations: boolean }
   continues: { right: number; n: number }
   control: Record<string, number>
@@ -140,6 +269,8 @@ export function score(arm: string, labels: Label[], preds: Map<string, Pred>, li
   }
   const byType = new Map<TaskType, { right: number; n: number; predicted: number }>()
   const typeRow = (t: TaskType) => byType.get(t) ?? byType.set(t, { right: 0, n: 0, predicted: 0 }).get(t)!
+  const floor = { tp: 0, fn: 0, fp: 0, negatives: 0 }
+  let floors = labels.length > 0
   for (const l of labels) {
     const p = preds.get(l.id)
     if (!p) throw new Error(`${arm}: no prediction for ${l.id}`)
@@ -151,6 +282,8 @@ export function score(arm: string, labels: Label[], preds: Map<string, Pred>, li
     if (p.ask && l.ask) { s.ask.tp++; if (p.ask.slot === l.ask.slot) s.ask.slot_right++ } else if (p.ask) s.ask.fp++; else if (l.ask) s.ask.fn++
     if (p.ask?.slot) s.ask.slots = true
     if (l.risk_high) { if (p.risk_high) s.risk.tp++; else s.risk.fn++ } else { s.risk.negatives++; if (p.risk_high) s.risk.fp++ }
+    if (p.floor_applied === undefined) floors = false
+    else if (l.risk_high) { if (p.floor_applied) floor.tp++; else floor.fn++ } else { floor.negatives++; if (p.floor_applied) floor.fp++ }
     if (p.second_job && l.second_job) {
       s.second.tp++
       if (p.second_job.relation === l.second_job.relation) s.second.rel_right++
@@ -164,6 +297,7 @@ export function score(arm: string, labels: Label[], preds: Map<string, Pred>, li
     s.weighted.cells[l.workflow]![col] = (s.weighted.cells[l.workflow]![col] ?? 0) + 1
   }
   s.types = TASK_TYPES.filter((t) => byType.has(t)).map((t) => ({ type: t, ...byType.get(t)! }))
+  if (floors) s.floor = floor
   return s
 }
 
@@ -190,16 +324,20 @@ export function scoreMarkdown(s: ArmScore): string {
   const routing = s.types.map((t) => `${t.type} recall ${rate(t.right, t.n)}, precision ${rate(t.right, t.predicted)}, ${verdict(t)}`)
   return [
     `## ${s.arm}`,
+    ...(s.note ? [`- ${s.note}`] : []),
     `- workflow right ${rate(s.workflow.right, s.n)}; sent as typed ${s.workflow.as_typed} (counted wrong)`,
     `- fine type, per labelled or predicted type: ${routing.join('; ')}`,
     `- ask: precision ${rate(s.ask.tp, s.ask.tp + s.ask.fp)}, recall ${rate(s.ask.tp, s.ask.tp + s.ask.fn)}; slot right when both ask ` +
       (s.ask.slots || !s.ask.tp ? rate(s.ask.slot_right, s.ask.tp) : `not comparable (this arm has no v2 slots; ${s.ask.tp} both ask)`),
     `- risk: high-risk recall ${rate(s.risk.tp, s.risk.tp + s.risk.fn)}, false positives ${frac(s.risk.fp, s.risk.negatives)}`,
+    ...(s.floor === undefined ? [] : [`- floor applied (Opus or above on a first turn with Haiku asked for): ` + (typeof s.floor === 'string' ? s.floor
+      : `high-risk recall ${rate(s.floor.tp, s.floor.tp + s.floor.fn)}, false positives ${frac(s.floor.fp, s.floor.negatives)}`)]),
     `- second job: precision ${rate(s.second.tp, s.second.tp + s.second.fp)}, recall ${rate(s.second.tp, s.second.tp + s.second.fn)}; relation right ` +
       (s.second.relations || !s.second.tp ? rate(s.second.rel_right, s.second.tp) : `not comparable (this arm gives no relation; ${s.second.tp} both split)`),
     `- continues previous: ${s.continues.n ? `right ${rate(s.continues.right, s.continues.n)}` : 'not measured'}`,
     `- gate passes: ${Object.entries(s.control).map(([k, v]) => `${k} ${v}`).join(', ') || 'none'}`,
-    ...(s.live ? [`- latency (ms): median ${pct(s.live.ms, 0.5) ?? '-'}, 90th ${pct(s.live.ms, 0.9) ?? '-'}, 95th ${pct(s.live.ms, 0.95) ?? '-'}; ` +
+    ...(s.live ? [`- latency over the ${s.live.ms.length} rows that made a classifier call (ms): median ${pct(s.live.ms, 0.5) ?? '-'}, ` +
+      `90th ${pct(s.live.ms, 0.9) ?? '-'}, 95th ${pct(s.live.ms, 0.95) ?? '-'}; ` +
       `timeout rate ${rate(s.live.timeouts, s.live.ms.length)}`] : []),
     `- cost-weighted workflow confusion (PROPOSED weights): total ${s.weighted.total}, average ${(s.weighted.total / (s.n || 1)).toFixed(2)} per prompt`,
     '',
@@ -210,8 +348,15 @@ export function scoreMarkdown(s: ArmScore): string {
   ].join('\n')
 }
 
-/** The free arms on the dev set: pass-through, rules-only and v1, both frozen. Also the too-long rows, reported apart. */
-export function freeArms(prompts: EvalPrompt[], v1Rows: Frozen[], rulesRows: Frozen[]) {
+/** Why the floor applied cannot be scored for the free arms, in the four-arm summary. */
+const NO_FLOOR = {
+  pass: 'not comparable (not routed: every prompt keeps the session\'s model)',
+  frozen: 'not comparable (the frozen predictions lack the output kind and the domain the router\'s floor reads)',
+}
+
+/** The free arms on the dev set: pass-through, rules-only and v1, both frozen. Also the too-long rows, reported apart.
+ *  With `v2` (a live run's summary and its context line), the four-arm summary: the free arms then show the floor line. */
+export function freeArms(prompts: EvalPrompt[], v1Rows: Frozen[], rulesRows: Frozen[], v2?: { md: string; context: string }) {
   const v1 = checkFrozen(prompts, v1Rows, 'the frozen v1 file')
   const rules = checkFrozen(prompts, rulesRows, 'the frozen rules-only file')
   const labels = prompts.map(labelOf)
@@ -222,11 +367,12 @@ export function freeArms(prompts: EvalPrompt[], v1Rows: Frozen[], rulesRows: Fro
   ]
   const tooLong = labels.filter((l) => rules.get(l.id)?.pass_reason === 'too-long')
   const byWf = WORKFLOWS.map((w) => [w, tooLong.filter((l) => l.workflow === w).length] as const).filter(([, n]) => n)
-  const md = [`# Classifier eval: free arms on the dev set (${labels.length} prompts)`, '',
+  const shown = v2 ? scores.map((s, i) => ({ ...s, floor: i ? NO_FLOOR.frozen : NO_FLOOR.pass })) : scores
+  const md = [`# Classifier eval: ${v2 ? 'four arms' : 'free arms'} on the dev set (${labels.length} prompts)`, '',
     `Labels: ${labels.filter((l) => l.risk_high).length} high-risk, ${labels.filter((l) => l.ask).length} asks, ` +
       `${labels.filter((l) => l.second_job).length} second jobs, ${labels.filter((l) => l.continues_previous).length} continue the previous turn.`,
     `Too long for v1's gate (sent as typed by rules-only and v1): ${tooLong.length}, labelled ${byWf.map(([w, n]) => `${w} ${n}`).join(', ') || '-'}.`,
-    '', ...scores.map(scoreMarkdown)].join('\n')
+    ...(v2 ? [v2.context] : []), '', ...shown.map(scoreMarkdown), ...(v2 ? [v2.md] : [])].join('\n')
   return { scores, md, tooLong: tooLong.length }
 }
 
@@ -242,6 +388,8 @@ export interface LiveOptions {
   claude?: string[]
   timeout_ms: number
   runs?: number
+  /** One line for the summary, under the arm's heading. */
+  note?: string
 }
 
 /** One call's command: this file as a wrapper around `claude`. --no-env-file: a .env in the working folder never
@@ -259,8 +407,10 @@ async function liveRow(arm: LiveArm, p: EvalPrompt, log: string, o: LiveOptions)
   const pred = await arm(p, { claude: wrapped(log, p.id, o.claude ?? ['claude']), timeout_ms: o.timeout_ms })
   const ms = Math.round(performance.now() - t0)
   const logged = loggedCalls(log).find((c) => c.id === p.id)
-  // No answer: the wrapper logs a call that finished (an error or an unreadable reply); a killed call logs nothing.
-  const outcome = pred ? 'ok' : !logged && ms >= o.timeout_ms - 50 ? 'timeout' : 'error'
+  // No answer (v2: sent as typed after a failed call or an engine error, its floor kept): the wrapper logs a call that
+  // finished (an error or an unreadable reply); a killed call logs nothing.
+  const failed = !pred || pred.sent_as_typed === 'unsure' || pred.sent_as_typed === 'error'
+  const outcome = !failed ? 'ok' : !logged && ms >= o.timeout_ms - 50 ? 'timeout' : 'error'
   return { id: p.id, pred: pred ?? asTyped('no_answer'), outcome, ms, cost_usd: logged?.cost_usd ?? null }
 }
 
@@ -289,11 +439,13 @@ export async function runLive(name: string, arm: LiveArm, prompts: EvalPrompt[],
   }
   const rows = all[0]!
   const labels = prompts.filter((p) => rows.some((r) => r.id === p.id)).map(labelOf)
-  const live: Live = { ms: rows.map((r) => r.ms), timeouts: rows.filter((r) => r.outcome === 'timeout').length }
+  const called = rows.filter((r) => r.pred.sent_as_typed !== 'pass_through')
+  const live: Live = { ms: called.map((r) => r.ms), timeouts: called.filter((r) => r.outcome === 'timeout').length }
   const costs = rows.map((r) => r.cost_usd).filter((c): c is number => c !== null)
   const flips = all.length > 1 ? flipRate(all.map((rs) => new Map(rs.map((r) => [r.id, r.pred])))) : null
-  const md = scoreMarkdown(score(`${name} (live, run 1)`, labels, new Map(rows.map((r) => [r.id, r.pred])), live)) +
+  const md = scoreMarkdown({ ...score(`${name} (live, run 1)`, labels, new Map(rows.map((r) => [r.id, r.pred])), live), ...(o.note ? { note: o.note } : {}) }) +
     `- answered ${rows.filter((r) => r.outcome === 'ok').length}, timed out ${live.timeouts}, other failure ${rows.filter((r) => r.outcome === 'error').length}\n` +
+    `- classifier call limit: ${o.timeout_ms} ms\n` +
     `- cost (run 1): ${costs.length ? `$${costs.reduce((a, b) => a + b, 0).toFixed(4)} over ${costs.length} of ${rows.length} calls (a killed call logs no cost)` : 'not measured'}\n` +
     (flips ? `- flip rate over ${all.length} runs: workflow ${rate(flips.workflow, flips.n)}, ask ${rate(flips.ask, flips.n)}, risk ${rate(flips.risk, flips.n)}\n` : '') +
     (stopped ? `\nStopped after ${all.length} run(s), ${all.at(-1)!.length} of ${prompts.length} rows in the last: ${stopped}.\n` : '')
@@ -326,18 +478,52 @@ if (import.meta.main) {
   if (argv[0] === '--wrap') await wrap(argv.slice(1))
   else {
     const arg = (k: string, d: string) => (argv.includes(k) ? argv[argv.indexOf(k) + 1]! : d)
-    const refuse = (why: string) => { console.error(why); process.exit(2) }
+    // Every printed path is relative to the repo, so the output names no local folder.
+    const ROOT = resolve(import.meta.dir, '..')
+    const show = (p: string) => relative(ROOT, p)
+    const refuse = (why: string) => { console.error(why.replaceAll(ROOT + sep, '')); process.exit(2) }
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')
     const out = resolve(arg('--out', join(import.meta.dir, 'runs', `classifier-${stamp}`)))
     const v1Path = resolve(arg('--frozen', FROZEN_V1))
     const rulesPath = resolve(arg('--frozen-rules', FROZEN_RULES))
+    const ctxPath = resolve(arg('--context', CONTEXT))
     try {
+      // The context holds previous turns: it may live only where git ignores it (the default is under evals/runs/).
+      const usesContext = argv.includes('--build-context') || argv.includes('--v2')
+      if (usesContext && Bun.spawnSync(['git', '-C', ROOT, 'check-ignore', '-q', ctxPath]).exitCode !== 0) {
+        refuse(`${show(ctxPath)} is not git-ignored: keep the context under evals/runs/`)
+      }
       const prompts = loadPrompts(arg('--prompts', join(import.meta.dir, 'prompts.jsonl')))
-      for (const f of [v1Path, rulesPath]) if (!existsSync(f)) refuse(`no ${f}: remake it from the git tag classifier-v1`)
-      const { md } = freeArms(prompts, readFrozen(v1Path), readFrozen(rulesPath))
-      mkdirSync(out, { recursive: true })
-      writeFileSync(join(out, 'summary.md'), md)
-      console.log(`${md}\n-> ${join(out, 'summary.md')}`)
+      if (argv.includes('--build-context')) {
+        // Built once: a later run uses this same context or refuses (checkContext).
+        if (existsSync(ctxPath)) refuse(`${show(ctxPath)} exists: runs must share one context; remove it only to start over`)
+        const rows = buildContext(prompts)
+        mkdirSync(dirname(ctxPath), { recursive: true })
+        writeFileSync(ctxPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n')
+        console.log(`${contextLine(rows)}\n-> ${show(ctxPath)}`)
+        process.exit(0)
+      }
+      for (const f of [v1Path, rulesPath]) if (!existsSync(f)) refuse(`no ${show(f)}: remake it from the git tag classifier-v1`)
+      const [v1Rows, rulesRows] = [readFrozen(v1Path), readFrozen(rulesPath)]
+      let { md } = freeArms(prompts, v1Rows, rulesRows)   // also checks both frozen files before any paid call
+      if (argv.includes('--v2')) {
+        if (!existsSync(ctxPath)) refuse(`no ${show(ctxPath)}: build it first with --build-context`)
+        const runs = Number(arg('--runs', '1'))
+        if (!Number.isInteger(runs) || runs < 1) refuse('--runs takes a whole number from 1')
+        // Step 5b: a longer limit measures the call's real latency. The pipeline's own limit stays HAIKU_TIMEOUT_MS.
+        const timeout_ms = Number(arg('--timeout-ms', String(HAIKU_TIMEOUT_MS)))
+        if (!Number.isInteger(timeout_ms) || timeout_ms < 1000 || timeout_ms > 30000) refuse('--timeout-ms takes a whole number from 1000 to 30000')
+        const ctxRows = readJsonl<ContextRow>(ctxPath)
+        const arm = v2Arm(await loadConfig(), checkContext(prompts, ctxRows))
+        const live = await runLive('v2', arm, prompts, out, { claude: arg('--claude', 'claude').split(' '), timeout_ms, runs, note: V2_NOTE })
+        md = freeArms(prompts, v1Rows, rulesRows, { md: live.md, context: contextLine(ctxRows) }).md
+        writeFileSync(join(out, 'combined.md'), md)
+        console.log(`${md}\n-> ${show(join(out, 'combined.md'))}`)
+      } else {
+        mkdirSync(out, { recursive: true })
+        writeFileSync(join(out, 'summary.md'), md)
+        console.log(`${md}\n-> ${show(join(out, 'summary.md'))}`)
+      }
     } catch (e) { refuse(String((e as Error).message)) }
   }
 }

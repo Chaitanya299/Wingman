@@ -53,9 +53,11 @@ export async function loadConfig(path = CONFIG_PATH): Promise<Config> {
 
 /** judge.py's ISOLATION flags, all six confirmed by verified-flags row 9: no project settings, tools, skills or MCP. */
 const ISOLATION = ["--safe-mode", "--tools", "", "--disable-slash-commands", "--strict-mcp-config", "--no-session-persistence", "--output-format", "json"];
-/** A hard limit, then the prompt goes as typed. The developer's choice (2026-12-05): 4 s, not plan/05's 2 s, because 5
- *  live calls took 2.4 to 3.3 s each (process start-up included). The live --json-schema check (8 December) took 3.0 s. */
-export const HAIKU_TIMEOUT_MS = 4000;
+/** A hard limit, then the prompt goes as typed. Set from data (classifier v2 step 5b, the developer's "Measure, then
+ *  set it", 8 December 2026). At 4 s, 50 of 189 v2 calls timed out, against Part A's 5% budget. With a 15 s limit,
+ *  63 calls took p50 3.7 s, p95 4.6 s and at most 4.9 s, process start-up included. 6 s leaves about 1 s over the
+ *  slowest call. It bounds only the worst case: a call that answers sooner returns sooner. */
+export const HAIKU_TIMEOUT_MS = 6000;
 
 export interface HaikuOptions {
   /** The command that starts Claude Code; the tests pass a fake. Default `claude`. */

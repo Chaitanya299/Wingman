@@ -94,7 +94,7 @@ Plan/11: "Inside latency and size budgets; rewritten beats plain on at least bug
 The targets are plan/05's, measured from the decision log over every rewritten-arm run (**PROPOSED**):
 
 - gate and rules: 95th percentile under 50 ms;
-- classifier or rewrite call: at most 5% of classified prompts hit the 4 s hard timeout (**PROPOSED**). A 95th-percentile line could not fail, because the call is cut off at 4 s. Errors and rule fallbacks are counted and reported;
+- classifier or rewrite call: at most 5% of classified prompts hit the hard timeout, `HAIKU_TIMEOUT_MS` (6 s since step 5b) (**PROPOSED**). A 95th-percentile line could not fail, because the call is cut off at that limit. Errors and rule fallbacks are counted and reported;
 - brief size: median at or under 1,200 characters, and no brief over 4,000.
 
 **P1-7 prerequisites.** Today's decision log cannot give these figures:
@@ -204,11 +204,28 @@ Drafted on 7 December 2026 (classifier v2 step 3), before v2 is built. Every num
 **The eval.** `evals/classifier-eval.ts` scores each arm against the confirmed labels, with counts only:
 
 - **pass-through:** every prompt sent as typed. This is the floor.
-- **rules-only:** `decide(text, {})` alone. A prompt the rules are unsure of is sent as typed.
+- **rules-only (frozen):** v1's rules alone, `decide(text, {})`. A prompt the rules were unsure of is sent as typed. It is stored in `evals/runs/classifier-rules-frozen.jsonl`, which is git-ignored, and is only read from there.
 - **v1 (frozen):** v1 computed once from the rules plus the Haiku picks recorded in step 2. It is stored in `evals/runs/classifier-v1-frozen.jsonl`, which is git-ignored, and is only read from there.
-  - Each row carries a hash of its prompt's text.
-  - The script refuses the file if its ids or hashes differ from the prompt set, and refuses to freeze from a pick file that lacks any prompt.
-- **v2:** added in step 4.
+  - Each row of both frozen files carries a hash of its prompt's text.
+  - The script refuses a file if its ids or hashes differ from the prompt set.
+  - v1's code left engine/ in step 4, so both files can be remade only from the git tag `classifier-v1`.
+- **v2 (live):** `prepare()` itself on one turn, with config/enhancer.toml: the gate, the facts, one Haiku call through `askClassifier()`, then `combine()`. The call goes through the eval's wrapper, which logs only its cost and a coded failure reason.
+  - Every prompt runs as a first turn with Haiku asked for, so only the router's floor keeps Opus.
+  - **Context.** `prepare()` gets the previous typed prompt and the end of Claude's last reply.
+    - `--build-context` reads both once, locally, from each prompt's source session transcript, by the rules that decided the `continues_previous` labels (handoffs/C2-1-label-columns.md).
+    - Both are scrubbed, then cut to the classifier's own caps, `PREVIOUS_CHARS` and `REPLY_TAIL_CHARS`.
+    - They are kept only in `evals/runs/classifier-context.jsonl`, which is git-ignored.
+    - Each row carries a hash of its prompt's text and one of its context. A run refuses the file if its ids or hashes differ, and `--build-context` refuses to overwrite it.
+    - A row whose session or prompt is not found goes with empty context. The summary counts those rows and prints one hash of the whole file.
+    - Known limit: the arm's gate sees the stored, scrubbed tail of Claude's last reply, not the full reply a live session has; on the 65 dev rows the gate decides the same with either (review of 8 December 2026).
+  - **Mapping.**
+    - A gate pass is sent as typed with its reason, and no call is made.
+    - A failed call or a timeout is sent as typed, "unsure", and counts as a failure for the stop rules.
+    - An "unknown" workflow is sent as typed, "unknown".
+    - A long prompt is still classified, for the model choice and the floor, as `prepare()` does.
+  - **What is scored.** Workflow, ask and high risk are `combine()`'s. The fine type, the second job and "continues" are the model's own reading: config trusts no type yet, so `combine()` keeps none.
+
+Step 5 runs these arms on the 65 dev set only. The held-out run waits for step 6, which builds and locks the held-out set.
 
 The script reports these metrics:
 
@@ -219,15 +236,23 @@ The script reports these metrics:
   - Otherwise it is "not usable for routing".
 - **Ask:** precision and recall, and the slot when both ask.
 - **Risk:** high-risk recall and false positives.
-  - A prompt sent as typed because the rules were unsure keeps the rules' risk floor, because `prepare()` still routes it through `route()`.
-  - A gate pass (a control message, or a prompt that is too long) has no risk answer.
+  - v2's high risk is the model's flag or the keyword list.
+  - After a failed call, v2 sends the prompt as typed, and `prepare()` still routes it through `route()`, so the keyword floor still applies. Its risk answer is whether that floor held.
+  - rules-only's unsure prompts keep the rules' risk floor, as frozen.
+  - A gate pass has no risk answer. That is a control message, or, for rules-only and v1, a prompt that is too long.
+- **Floor applied** (v2 only): recall on the labelled high-risk rows and false positives, shown next to the risk line.
+  - Each answer is routed as `prepare()` routes a first turn with Haiku asked for. The floor counts as applied when Opus or above still comes out.
+  - The router puts the floor only on changes (R5): from the high-risk flag, a risky type or the security domain. So a high-risk question gets no floor.
+  - A gate pass is never classified or routed, so it counts as no floor. On a first turn it still goes on Opus, but that comes from `default_tier`, not from the floor.
+  - An ask is routed as it will be once answered.
+  - The other arms show "not comparable". Pass-through is not routed, and the frozen predictions lack the output kind and the domain that the floor reads.
 - **Second job:** precision and recall, and the relation when both split.
 - **Continues the previous turn.**
 - **Gate passes,** by reason.
 - **Cost-weighted workflow confusion,** with the weights below.
-- **Latency and timeout rate,** for live arms only.
+- **Latency and timeout rate,** for live arms only. Both are taken over the rows that made a classifier call, and the summary prints that n. A gate pass makes no call, and its ~0 ms would make the model look faster than it is.
 
-Live arms take `--runs N`, and with N above 1 the script reports the flip rate: how many prompts change their workflow, ask or risk answer between runs. Step 5 runs the live arms with `--runs 3`. The flip rate is reported, not judged.
+The live arm (v2) takes `--runs N`, and with N above 1 the script reports the flip rate: how many prompts change their workflow, ask or risk answer between runs. Step 5 runs v2 with `--runs 3`. The flip rate is reported, not judged. `--v2` writes v2's own summary and a four-arm summary next to it.
 
 **Known limit of the v1 arm.**
 - Step 2 did not record Haiku's second type, so v1's second jobs come only from the rows that the rules decide.
@@ -239,7 +264,7 @@ Live arms take `--runs N`, and with N above 1 the script reports the flip rate: 
   - the security domain;
   - a risky second type.
 
-  This applies to every output, not only changes, because v2's high risk is a meaning flag for every workflow. On changes it matches the router's floor, and a test checks that against `route()`.
+  This applies to every output, not only changes, because v2's high risk is a meaning flag for every workflow. On changes it matches the router's floor; the test that checks this against `route()` is at the git tag `classifier-v1`.
 
 ### Launch targets
 

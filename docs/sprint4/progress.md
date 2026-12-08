@@ -211,7 +211,107 @@ Whole-step review sent (handoffs/C2-4-review.md). Result: needs changes, with 9 
 - 8a: the developer chose "Yes, stay in task" (8 December 2026), so a failed call never starts a new task.
 - Lead's rerun: 445 tests pass, tsc exit 0, 52 eval tests, privacy check clean.
 
-Fixes-only re-review sent (handoffs/C2-4-round2-review.md). Result: pass, and every new test fails with its fix reverted. Routing with `words_only` missing or false matches round 1 on 300,000 random inputs. One new low item: three comments said delegation needs a brief, but it needs a type and `words_only` false. The lead fixed pipeline.ts; the router agent is fixing the README and index.ts comments (handoffs/C2-4-round2-router-wording.md). built (gate.ts, classifier/ with rules.json; 109 tests). Review: needs changes (15 findings across P1-1 and P1-2); modifier and missing-fact names pinned in engine/types.ts. Round 2 fixed (129 tests). Re-review: needs changes (round 2 failed: 13 of 15 round-1 findings fixed, 2 answered; new N3 yes-reply after Claude's question gets classified, N4 done-check clause loses its action words; finding 14's bare `/` still open). Two failed rounds: the developer chose round 3 (5 December 2026). Round 3 (handoffs/P1-1-round3.md) fixed: 137 tests; yes-replies after Claude's question stay replies, done-check words (not clauses) are dropped, a bare `/` is a control message. Round-3 re-review (handoffs/P1-1-2-round3-review.md): pass. Committed. Follow-up for P1-5 (handoffs/P1-1-haiku-type.md): a Haiku-picked task type rebuilds the result with decided_by haiku; review passed; committed (`962d7f2`). A single trigger word no longer decides (confidence capped at 0.65), so all 12 real prompts now go to the Haiku fallback; tune the rules on a separate sample only if P1-7 shows a latency problem. Started before the Phase 0 gate at the developer's word ("do everything as planned parallely"); no live runs. On the 12 real prompts the rules decide 4 (2 wrong), 8 go to the Haiku fallback | | |
+Fixes-only re-review sent (handoffs/C2-4-round2-review.md). Result: pass, and every new test fails with its fix reverted. Routing with `words_only` missing or false matches round 1 on 300,000 random inputs. One new low item: three comments said delegation needs a brief, but it needs a type and `words_only` false. The lead fixed pipeline.ts; the router agent is fixing the README and index.ts comments (handoffs/C2-4-round2-router-wording.md). Lead's rerun after the fix: 445 tests, tsc exit 0, 52 eval tests. Committed (`dbc6940`).
+
+Step 5: the developer approved the paid v2 eval on 8 December 2026 ("Yes, run step 5"). Sent to eval (handoffs/C2-5-v2-eval.md) in two parts:
+- part A (free): the v2 arm, preferably through prepare(), with the previous turn read locally from the source transcripts. It also adds a "floor applied" metric for finding 4, tests, and CONTRACT.md fixes;
+- part B: the live run of 65 × 3, starting only after part A passes review. Expected cost is a few tenths of a dollar, with the $1 stop.
+
+No tuning in this task.
+
+Part A is built:
+- the v2 arm calls prepare() with the eval's wrapped claude;
+- the context comes from the source transcripts: 65 of 65 rows found, kept in a git-ignored file with hashes;
+- "floor applied" routes each answer as a first turn with Haiku requested;
+- 28 classifier-eval tests.
+
+Lead's answers:
+- a gate pass counts as no floor;
+- latency covers only rows that made a call.
+
+Lead's rerun: 455 tests, tsc exit 0, 62 eval tests. The free arms' summary is byte-identical to step 4a's. Review sent (handoffs/C2-5-review.md).
+
+Result: pass, nothing blocking, six low items.
+- Before the run, these go to eval (handoffs/C2-5-round2.md):
+  - 1: an Ask's floor re-runs prepare() instead of a copied route() call;
+  - 2: the summary says v2's type comes from the model's reading;
+  - 3: the CLI prints repo-relative paths;
+  - 4: four missing tests;
+  - 6: refuse a --context path that isn't git-ignored.
+- 5 is accepted: the gate sees the 600-character reply tail rather than the full reply, and the two agree on all 65 rows. It gets one sentence in CONTRACT.md.
+
+Round 2 is built:
+- an Ask is re-run through prepare() with empty answers, which makes no second call;
+- v2's summary notes that its type comes from the model's reading;
+- the CLI prints repo-relative paths;
+- 4 tests are added;
+- a --context path that isn't git-ignored is refused.
+
+The eval agent ran 10 reverts, and each one failed a test. Lead's rerun: 456 tests, tsc exit 0, 63 eval tests, the free arms byte-identical, no paths. Part B (65 × 3 live) started at the lead's go.
+
+Part B ran all 3 runs, with no stop rule fired: $0.0396 recorded over 139 answered calls. Run 1 (the free arms are unchanged from 4a):
+
+| | v1 (frozen) | v2 |
+| --- | --- | --- |
+| Workflow right | 42/65 | 40/65 |
+| Sent as typed | 8 | 20: 18 timeouts, 2 pastes |
+| Weighted confusion | 26 | 25 |
+| `risk_high` recall | 2/10 | 6/10 |
+
+- **v2's floor:** applied on 6 of the 10 high-risk rows, with 0 false positives out of 55.
+- **Asks and continuations:** v2 asked nothing (the set has 2 labelled asks). It got "continues" right on 38/45.
+- **Timeouts are the problem:** 50 of 189 calls (26%) hit the 4 s limit. Part A's budget is at most 5%.
+  - Answered calls: p50 3,510 ms, p95 3,913 ms, slowest 3,943 ms.
+  - On the 45 answered rows, workflow is right on 40/45, and all 5 high-risk rows got the floor. The lead counted this from the rows.
+  - Every floor miss is a timeout: only 1 of the 5 timed-out high-risk rows had the keyword floor.
+- **Flip rate:** workflow flipped on 28/65 rows, 24 of them with a timeout in some run. Of the 34 rows answered in all three runs, 4 flipped.
+- **Context:** 0 of 65 rows had none.
+- The timeout (`HAIKU_TIMEOUT_MS`, the developer's choice of 5 December) went to the developer, who chose "Measure, then set it" (8 December 2026). Sent to eval (handoffs/C2-5b-latency.md):
+  - a `--timeout-ms` flag;
+  - one pass of 65 with a 15 s limit, about $0.02;
+  - the timeout share for each limit from 4 to 10 s.
+
+  The lead then sets the limit, and a final 3-run eval follows (about $0.05).
+
+Step 5b result: all 63 calls answered within 15 s, with p50 3,742 ms, p95 4,636 ms and the slowest 4,902 ms. Cost $0.0153.
+- **Simulated limits:**
+
+  | Limit | Calls timed out | Workflow right |
+  | --- | --- | --- |
+  | 4 s | 22/63 | 33/65 |
+  | 4.5 s | 6/63 | 47/65 |
+  | 5 s to 10 s | 0/63 | 52/65 |
+
+- **With every call answered:**
+  - workflow 52/65, weighted confusion 13;
+  - codebase_question 18/20 recall and 18/22 precision, the first type to reach "usable";
+  - floor 6/10 with 0 false positives, against 2/10 from keywords alone;
+  - second job 9/12 precision and 9/17 recall;
+  - continues 50/63.
+- **Lead:** `HAIKU_TIMEOUT_MS = 6000`. 5 s lost no call, but it was only 98 ms over the slowest one, and the median moved by about 230 ms between runs. The limit bounds only the worst case. ADR-0010 and the proposal still say 4 s; this note and the constant's comment record the change.
+- **Final 3-run eval at 6 s:** sent to eval (handoffs/C2-5c-final-run.md), with the test and CONTRACT.md:97 now following the constant.
+
+Step 5c result: 0 of 189 calls timed out or failed, against the 5% budget.
+- **Latency:** answered calls ran p50 3,678 ms, p95 4,730 ms, with the slowest at 5,181 ms.
+- **Run 1, v2 against v1:**
+
+  | | v2 | v1 |
+  | --- | --- | --- |
+  | Workflow right | 53/65 | 42/65 |
+  | Weighted confusion | 14 | 26 |
+
+  - Fine types: bug_fix 5/12 with precision 5/5, feature 5/9 with precision 5/5, codebase_question 16/20 recall and 16/19 precision ("usable").
+  - Floor 6/10, with 0 false positives in every run; `risk_high` 6/10 with 1 false positive.
+  - Second job 11/14 precision and 11/17 recall, relation 8/11; continues 49/63.
+  - Asks: 0 (2 labelled).
+- **Other runs:** workflow right 58/65 and 56/65. The workflow flipped on 12/65 rows and the floor on 1.
+- **Cost:** $0.0457 in all. Step 5 in total cost about $0.10.
+- **Lead:** reran the checks (456 tests, tsc exit 0, 63 eval tests, free arms byte-identical, no paths) and the run's counts. The lead read the small `--timeout-ms` diff itself; it was not sent for review.
+- **Left for later:**
+  - one weight-3 miss, a high-risk devops question read as a change;
+  - 3 decide_plan rows read as question;
+  - asks can't be judged until step 6 adds labelled asks;
+  - the held-out set waits for step 6. built (gate.ts, classifier/ with rules.json; 109 tests). Review: needs changes (15 findings across P1-1 and P1-2); modifier and missing-fact names pinned in engine/types.ts. Round 2 fixed (129 tests). Re-review: needs changes (round 2 failed: 13 of 15 round-1 findings fixed, 2 answered; new N3 yes-reply after Claude's question gets classified, N4 done-check clause loses its action words; finding 14's bare `/` still open). Two failed rounds: the developer chose round 3 (5 December 2026). Round 3 (handoffs/P1-1-round3.md) fixed: 137 tests; yes-replies after Claude's question stay replies, done-check words (not clauses) are dropped, a bare `/` is a control message. Round-3 re-review (handoffs/P1-1-2-round3-review.md): pass. Committed. Follow-up for P1-5 (handoffs/P1-1-haiku-type.md): a Haiku-picked task type rebuilds the result with decided_by haiku; review passed; committed (`962d7f2`). A single trigger word no longer decides (confidence capped at 0.65), so all 12 real prompts now go to the Haiku fallback; tune the rules on a separate sample only if P1-7 shows a latency problem. Started before the Phase 0 gate at the developer's word ("do everything as planned parallely"); no live runs. On the 12 real prompts the rules decide 4 (2 wrong), 8 go to the Haiku fallback | | |
 | P1-2 Frameworks and rewriter | framework (Opus) | Phase 0 gate | built (8 templates, rewriter.ts; 32 tests). Review: needs changes; round 2 (handoffs/P1-2-round2.md) fixed: 64 tests, incl. a 25-row end-to-end table (real gate and classifier into the rewriter); whole-project tsc clean. Scout summary and pointers are screened on their own (checkOptions plus order verbs) instead of being left out of known. Lead: clear questions going light or as typed is intended (ADR-0008, P1-7 decides). Re-review: needs changes (round 2 failed: new N1 the pointer screen rejects ordinary paths such as deploy.sh and drops the brief and the answer; N2 mid-sentence orders pass the screen). Developer chose round 3, and for N2 "accept, fix the comment" (5 December 2026). Round 3 (handoffs/P1-2-round3.md) fixed: 67 tests; a failing pointer or scout summary is dropped on its own (listed in the brief's `dropped`), the brief and answers still go out; verbs inside file names no longer count. Lead: pointers skip the one-way and link checks (repo facts per plan/07), keep order, shell and injection. Round-3 re-review: needs changes (R3-1: with `:` no longer a boundary, an order right after a colon reaches the brief from a pointer or the scout summary, partly reopening round-1 finding 2). Third failed round: the developer chose "pointers = paths only" (5 December 2026). Round 4 (handoffs/P1-2-round4.md) fixed: 69 tests; a pointer must be a bare path (optionally :line), anything else is dropped as "not a path"; the scout summary treats ": " as a sentence break again. Round-4 re-review: pass (handoffs/P1-2-round4-review.md). Committed. Follow-up (handoffs/P1-2-followup.md) done and committed: pointers starting with / or ~ or holding a .. segment are dropped as "outside the repo"; at most five pointers of at most 200 characters (70 tests, full suite 317). Non-ASCII paths stay dropped (fails safe). Residual risk for the context manager: an order written as one path-shaped token passes the shape check; the pointer index must emit only paths that exist in git. Follow-up 2 (handoffs/P1-2-brief-cap.md, sent): the 4,000-character brief cap (plan/05, checklist 5.6) was enforced nowhere; drop the scout summary, then pointers from the last, each listed in `dropped`; if the developer's own words still exceed it, send them as typed with the answers. Built: MAX_BRIEF_CHARS 4000, drops listed with why `size: brief over 4,000 characters`, the `send` fallback carries the prompt and `<slot>: <answer>` lines (no `dropped` on `send`); 73 rewriter tests, 355 in all, tsc clean (lead reran). Review: pass (handoffs/P1-2-brief-cap-review.md; 120,000 fuzzed inputs, no brief over the cap, briefs under it byte for byte unchanged, every answer kept). Committed (`b15d92e`). Follow-up 3 (handoffs/P1-2-followup2.md, sent): a RISEN or Spec full rewrite can come back as a role-only brief after the drops (fall back to send instead); the guard's fallback drops the developer's answers while the size fallback keeps them (lead: keep them in both, one helper). Built: one `fallback()` for both, a role-only brief falls back to send; 75 rewriter tests, 367 in all, tsc clean (lead reran; the agent's single-file `git stash` left the shared tree intact). Review: pass (handoffs/P1-2-followup2-review.md; 40,000 fuzzed inputs changed only the two intended cases). Committed (`4d61321`). Lead: an answer that trips the guard (e.g. one holding `[REDACTED`) still goes out as typed, since it is the developer's own text and the pipeline's secret check still covers the sent text; a multi-line answer's later lines carry no slot prefix (low, accepted). Lead to do after the P1-5 re-review: the pipeline maps every rewriter `send` to "already clear"; map the size fallback to its own reason. Started before the Phase 0 gate at the developer's word; no live runs | | |
 | P1-3 Headless driver | driver (Opus) | Phase 0 gate | built (drivers/headless.ts, fake claude, 14 contract tests, installs Wingman's agents and skill without overwriting; smoke.ts not run). Review round 1: needs changes (7 findings: installer follows symlinked folders, Claude's child processes survive a timeout, smoke guard accepts a symlink to ~/jarvis, a malformed request throws, a result before a timeout is lost, two weak tests, a doc gap). Round 2 (handoffs/P1-3-round2.md) fixed: 19 tests; installer refuses any symlink on its path; runs get their own process group and are stopped as a group, also when wingman exits or gets a signal; smoke guard needs a linked worktree; malformed requests return a refusal; a result before a timeout is kept. Round-2 re-review (handoffs/P1-3-4-rereview.md): needs changes. All 7 round-1 findings fixed; new N1 Ctrl-\\ (SIGQUIT) kills wingman and leaves the run going (one-word fix), N2 nohup does not protect wingman (doc), N3 a run that hangs after its result holds the turn until the timeout, N4 the group is not stopped after a normal exit. None touch the smoke test's path. Second failed round: the developer chose round 3 (handoffs/P1-3-round3.md) and to run the smoke test now. Smoke test run 5 December 2026 on the round-2 driver (2 runs, $0.21, log evals/runs/p1-3-smoke.txt, git-ignored): plan sign-in (apiKeySource none); same session on both turns; turn 2 on Haiku accepted --effort low; Wingman's 4 agents loaded; Explore and Plan off; first event at 0.41 to 0.45 s, walls 9.1 s and 4.6 s; the prompt-enhancer plugin skips headless runs. modelUsage is cumulative on --resume, like total_cost_usd. A fresh session starts with about 60k tokens of the developer's global setup (hooks, plugins, agent list): turn 1 wrote 48k to cache on Sonnet ($0.20), the switch to Haiku wrote 58k. Round 3 built: SIGQUIT handled (exit 131); nohup documented; after the result the driver waits at most 10 s for exit, then stops the group; after every turn it stops what is left in the group, and smoke.ts reports leftovers; model_usage doc says cumulative. Lead reran: 22 tests pass, no fake-claude left, tsc clean, smoke.ts still refuses /tmp/not-a-worktree. Round-3 re-review (handoffs/P1-3-round3-review.md): pass; 320 tests across the suite. New low N5: a crash with no result is reported as a timeout when a child holds stdout open (nothing left running); sent as a follow-up (handoffs/P1-3-followup.md): built, 24 driver tests, also reports an exit that beat the timeout; review passed; committed (`377e447`). Residual risks: SIGTERM after the 10 s grace may land during SessionEnd hooks or the session save (smoke turns took 9.0 s and 4.6 s in all); a process Claude starts with setsid escapes the group stop; the leftover `ps` call has no time limit (only with onLeftovers). Consequence of the after-turn stop: a dev server Claude starts is stopped when its turn ends. Committed. Lead: stream-json stays, plan/09 updated. Lead: a refused request stays kind "process"; duration_ms is wall time; no install guard in the product, the live-test scripts check the worktree. Live smoke test (2 runs): developer's go given 5 December 2026, runs once the review passes | | |
 | P1-4 Router, Phase 1 part (one fixed tier per task type) | router (Opus) | one of P1-1 to P1-3 | built (engine/router/, 62 tests; routing part of config/enhancer.toml), Review round 1: needs changes (8 findings, incl. a delegate turn has no main-session model, a delegated model the agent file does not enforce, policy inlined at build time). Round 2 drafted (handoffs/P1-4-round2.md) with lead decisions: floor follows risk high; Decision carries the session's model and effort; delegate only when the agent file pins the same model; R8 effort step stays (plan/08 "reach for effort first"); policy read at run time. Round 2 fixed: 72 tests; Decision carries session_model and session_effort; delegation only when the agent file pins the same model; route() takes the config read at run time. Lead: migration, security types and the security domain stay in the floor. Round-2 re-review: pass (low notes N5, N6 go to P1-5). Committed. Lead: risk floor follows risk high, not the DevOps type, so plan/06 and plan/08 agree. Follow-up (handoffs/P1-4-floor-followup.md, sent): the floor must also cover a second job (36 combinations left a security or migration second job below Opus), new E38; README's context_tokens source updated. Built: the floor is the higher of both jobs' floors, so the session goes to Opus (new_session or switch, never a delegate below the floor) and both jobs stay in one brief; E38 with a 228-case test; 78 router tests, 365 in all, tsc clean (lead reran). Review: pass (handoffs/P1-4-floor-review.md); committed (`647feb5`). Follow-up 2 (handoffs/P1-4-floor-followup2.md): R1, a question whose second type is security or migration now goes to Opus; lead accepted it (safe side, cost only), documented in E22 and E38 with a test; R2, a forced mid-task switch that cannot reach the floor names the gap (E20). 80 router tests, 370 in all (lead reran). Review: needs changes (R3: a switch away from a model no longer allowed still does not name the floor gap; two rows called E38). Round 2 built: the reason names both facts when the session's model is no longer allowed and Opus is out of reach; the second E38 is now E39; 81 router tests, 371 in all (lead reran). Re-review: pass (414,000 inputs: no routing decision changed, only reason text). Committed with follow-up 2 | | |

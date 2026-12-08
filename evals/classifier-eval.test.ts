@@ -1,18 +1,24 @@
 // evals/classifier-eval.ts with frozen arms and a fake classifier call in place of a live one: no model call.
 import { afterAll, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { controlMessage } from '../engine/gate.ts'
-import type { TaskType } from '../engine/types.ts'
+import { HAIKU_TIMEOUT_MS, loadConfig } from '../engine/pipeline.ts'
+import type { ModelReading, TaskType } from '../engine/types.ts'
 import {
-  asTyped, failReason, flipRate, freeArms, labelOf, passThroughArm, readFrozen, runLive, score, scoreMarkdown, textHash, weight,
-  WORKFLOW_OF, WORKFLOWS, type Frozen, type Label, type LiveArm, type Pred, type Workflow,
+  asTyped, buildContext, checkContext, contextLine, failReason, flipRate, freeArms, labelOf, passThroughArm, readFrozen, readJsonl, runLive,
+  score, scoreMarkdown, textHash, v2Arm, V2_NOTE, weight, WORKFLOW_OF, WORKFLOWS, type ContextRow, type Frozen, type Label, type LiveArm, type Pred,
+  type Workflow,
 } from './classifier-eval.ts'
 import { childEnv, TASK_TYPES, type EvalPrompt } from './replay.ts'
 
 const tmp = mkdtempSync(join(tmpdir(), 'wingman-clfeval-'))
-afterAll(() => rmSync(tmp, { recursive: true, force: true }))
+// The CLI prints paths relative to the repo, and keeps the context only where git ignores it: these live under evals/runs/.
+const ROOT = join(import.meta.dir, '..')
+const inRuns = join(import.meta.dir, 'runs', `.test-${process.pid}`)
+const notIgnored = join(import.meta.dir, `.test-ctx-${process.pid}.json`)   // evals/ ignores *.jsonl, not *.json
+afterAll(() => [tmp, inRuns, notIgnored].forEach((d) => rmSync(d, { recursive: true, force: true })))
 // $0 is "fake"; the reply comes from $REPLY, as one JSON result.
 const FAKE = ['sh', '-c', 'cat >/dev/null; printf %s "$REPLY"', 'fake']
 const SLOW = ['sh', '-c', 'sleep 5', 'fake']
@@ -124,7 +130,7 @@ test('score: every metric on synthetic rows', () => {
   expect(lm).toContain('slot right when both ask not comparable (this arm has no v2 slots; 1 both ask)')
   expect(lm).toContain('relation right not comparable (this arm gives no relation; 1 both split)')
   expect(lm).toContain('- continues previous: not measured')
-  expect(lm).toContain('- latency (ms): median 200, 90th 4000, 95th 4000; timeout rate 1/4 (25%)')
+  expect(lm).toContain('- latency over the 4 rows that made a classifier call (ms): median 200, 90th 4000, 95th 4000; timeout rate 1/4 (25%)')
 })
 
 test('score refuses a label with no prediction, rather than counting it as sent as typed', () => {
@@ -190,7 +196,7 @@ test('the CLI: free arms from both frozen files; refuses a missing file or a cha
   writeJsonl(P_, prompts)
   const cli = (...a: string[]) => {
     const r = Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, 'classifier-eval.ts'), '--prompts', P_, '--frozen', V, '--frozen-rules', R, ...a])
-    return [r.exitCode, r.stderr.toString().trim().replaceAll(dir, '<dir>')]
+    return [r.exitCode, r.stderr.toString().trim().replaceAll(relative(ROOT, dir), '<dir>')]
   }
   expect(cli('--out', join(dir, 'o1'))).toEqual([2, 'no <dir>/v1.jsonl: remake it from the git tag classifier-v1'])
   writeJsonl(V, frozenOf(prompts, (p) => P(p.task_type)))
@@ -198,6 +204,10 @@ test('the CLI: free arms from both frozen files; refuses a missing file or a cha
   writeJsonl(R, frozenOf(prompts, () => asTyped('needs_model', { risk_high: false })))
   expect(cli('--out', join(dir, 'o3'))[0]).toBe(0)
   expect(readFileSync(join(dir, 'o3', 'summary.md'), 'utf8')).toContain('## v1 (frozen)\n- workflow right 2/2 (100%)')
+  // The printed path is relative to the repo, so a run in evals/runs/ names no local folder.
+  const shown = Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, 'classifier-eval.ts'), '--prompts', P_, '--frozen', V,
+    '--frozen-rules', R, '--out', join(inRuns, 'free')]).stdout.toString().trim().split('\n').at(-1)
+  expect(shown).toBe(`-> evals/runs/.test-${process.pid}/free/summary.md`)
   expect(readFrozen(R)).toHaveLength(2)
   writeJsonl(P_, [{ ...prompts[0], text: 'add a unit test for parseDate' }, prompts[1]!])
   expect(cli('--out', join(dir, 'o4'))).toEqual([2, 'the frozen v1 file: 1 prompt text(s) changed since the freeze'])
@@ -234,7 +244,7 @@ test('a live run: each call through the wrapper, its cost logged; ids and predic
   expect(stopped).toBeNull()
   expect(rows.map((r) => [r.id, r.outcome, r.pred.task_type, r.cost_usd])).toEqual([['ack', 'ok', null, null], ['tst', 'ok', 'bug_fix', 0.0012], ['vague', 'ok', 'bug_fix', 0.0012]])
   expect(rows[0]!.pred).toEqual(asTyped('pass_through', { pass_reason: 'ack' }))
-  for (const line of ['## fake (live, run 1)', 'timeout rate 0/3 (0%)', '- answered 3, timed out 0, other failure 0',
+  for (const line of ['## fake (live, run 1)', 'timeout rate 0/2 (0%)', '- answered 3, timed out 0, other failure 0',
     '- cost (run 1): $0.0024 over 2 of 3 calls (a killed call logs no cost)']) expect(md).toContain(line)
   for (const f of ['rows.jsonl', 'calls.jsonl', 'summary.md']) expect(readFileSync(join(out, f), 'utf8')).not.toContain('parseDate')
 })
@@ -308,4 +318,224 @@ test('no answer: a timeout, an error result; 5 failures in a row stop the run; s
   const cap = await runLive('fake', fakeArm(dear), six, join(tmp, 'cap'), { claude: FAKE, timeout_ms: 4000, runs: 3 })
   expect([cap.all.length, cap.rows.length, cap.stopped]).toEqual([1, 2, 'the recorded cost passed $1'])   // the cap spans runs
   expect(readFileSync(join(tmp, 'cap', 'summary.md'), 'utf8')).toContain('Stopped after 1 run(s), 2 of 6 rows in the last')
+})
+
+// ---- The v2 arm: prepare() itself, with a stand-in for the classifier's call (as engine/pipeline.test.ts does) ----
+
+const config = await loadConfig()
+/** A model reading: a small change unless the test says otherwise. */
+const reading = (r: Partial<ModelReading> = {}): ModelReading => ({
+  workflow: 'change', task_type: null, ask: null, second_job: null, size: 'small', risk_high: false, continues_previous: false, ...r,
+})
+/** Claude Code's reply to the classifier call, with the strict schema's structured_output. */
+const v2reply = (r: Partial<ModelReading> = {}) => reply({ subtype: 'success', is_error: false, result: '', structured_output: reading(r), total_cost_usd: 0.0005 })
+// Keeps the model input in $DUMP, so a test can see what the call was given.
+const DUMPING = ['sh', '-c', 'cat > "$DUMP"; printf %s "$REPLY"', 'fake']
+const ctxRow = (id: string, text: string, previous_prompt: string | null = null, last_reply: string | null = null): ContextRow =>
+  ({ id, hash: textHash(text), found: true, previous_prompt, last_reply, context_hash: '' })
+const RISKY = 'fix the login redirect in src/auth.ts'   // made up; "login" is on the risk keyword list
+/** The v2 arm on one prompt, with the stand-in replying `r` (a reading, or a raw reply string). */
+const v2 = async (text: string, r: Partial<ModelReading> | string, ctx: ContextRow | null = null, claude = DUMPING, timeout_ms = 4000) => {
+  const dump = join(tmp, `dump-${Math.random().toString(36).slice(2)}`)
+  const env = { PATH: process.env.PATH, DUMP: dump, REPLY: typeof r === 'string' ? r : v2reply(r) }
+  const pred = await v2Arm(config, new Map(ctx ? [['x', ctx]] : []), env)(row('x', text), { claude, timeout_ms })
+  return { pred, input: existsSync(dump) ? readFileSync(dump, 'utf8') : null }
+}
+
+test('v2, a reading: prepare() gives the call the previous turn; the Pred has the reading, combine()\'s ask and risk, and the floor', async () => {
+  const ctx = ctxRow('x', TEXT, 'the made-up previous prompt', 'a made-up reply')
+  const { pred, input } = await v2(TEXT, { task_type: 'tests', second_job: { task_type: 'writing', relation: 'after_main' }, continues_previous: true }, ctx)
+  expect(pred).toEqual({ sent_as_typed: null, workflow: 'change', task_type: 'tests', ask: null, risk_high: false,
+    second_job: { task_type: 'writing', relation: 'after_main' }, continues_previous: true, floor_applied: false })
+  expect(input).toContain('<previous_prompt>the made-up previous prompt</previous_prompt>')
+  expect(input).toContain('<last_reply_tail>a made-up reply</last_reply_tail>')
+  // No context: empty tags. An ask comes from combine() (a value slot fits a change; nothing named, so the target is open).
+  const ask = await v2(VAGUE, { ask: { slot: 'value', question: 'Which part should get better?' } })
+  expect([ask.pred!.ask, ask.input?.includes('<previous_prompt></previous_prompt>')]).toEqual([{ slot: 'value' }, true])
+})
+
+test('v2, the floor applied: Opus still comes out with Haiku asked for only on a risky change, not on every risk_high', async () => {
+  expect((await v2(TEXT, { risk_high: true })).pred).toMatchObject({ risk_high: true, floor_applied: true })
+  expect((await v2(RISKY, {})).pred).toMatchObject({ risk_high: true, floor_applied: true })   // the keyword list
+  // risk_high on a question: no change, so no floor (router R5).
+  expect((await v2('why does the cache drop entries', { workflow: 'question', risk_high: true })).pred).toMatchObject({ workflow: 'question', risk_high: true, floor_applied: false })
+  expect((await v2(TEXT, {})).pred).toMatchObject({ risk_high: false, floor_applied: false })
+  // An Ask has no decision yet: routed as prepare() will once it is answered.
+  const ask = await v2(VAGUE, { risk_high: true, ask: { slot: 'value', question: 'Which part should get better?' } })
+  expect(ask.pred).toMatchObject({ ask: { slot: 'value' }, risk_high: true, floor_applied: true })
+  // Where the request matters: a diagnose job's tier is Opus, so with no floor only `requested: 'haiku'` brings it down,
+  // for a turn routed at once and for an Ask routed once answered (prepare() re-run with its classification).
+  const BROKEN = 'the export keeps failing'   // made up
+  expect((await v2(BROKEN, { workflow: 'diagnose' })).pred).toMatchObject({ workflow: 'diagnose', risk_high: false, floor_applied: false })
+  const diag = await v2(BROKEN, { workflow: 'diagnose', ask: { slot: 'symptom', question: 'What error do you see?' } })
+  expect(diag.pred).toMatchObject({ workflow: 'diagnose', ask: { slot: 'symptom' }, risk_high: false, floor_applied: false })
+})
+
+test('v2, a failed call or a timeout: sent as typed, "unsure", with the keyword floor still applied', async () => {
+  const err = reply({ subtype: 'success', is_error: true, result: 'x' })
+  expect((await v2(VAGUE, err)).pred).toEqual(asTyped('unsure', { risk_high: false, floor_applied: false }))
+  expect((await v2(RISKY, err)).pred).toEqual(asTyped('unsure', { risk_high: true, floor_applied: true }))
+  expect((await v2(VAGUE, reply({ subtype: 'success', is_error: false, structured_output: { workflow: 'nonsense' } }))).pred!.sent_as_typed).toBe('unsure')
+  expect((await v2(RISKY, '', null, SLOW, 300)).pred).toEqual(asTyped('unsure', { risk_high: true, floor_applied: true }))
+})
+
+test('v2, an "unknown" workflow: sent as typed, "unknown", routed as a change', async () => {
+  expect((await v2(VAGUE, { workflow: 'unknown', continues_previous: true })).pred)
+    .toEqual(asTyped('unknown', { risk_high: false, floor_applied: false, continues_previous: true }))
+  expect((await v2(RISKY, { workflow: 'unknown' })).pred).toMatchObject({ sent_as_typed: 'unknown', risk_high: true, floor_applied: true })
+})
+
+test('v2, a gate pass: no call, sent as typed with its reason and no floor; the gate reads the previous reply', async () => {
+  const cmd = await v2('/compact', {})
+  expect([cmd.pred, cmd.input]).toEqual([asTyped('pass_through', { pass_reason: 'command', floor_applied: false }), null])
+  const answer = 'no, fix the login page instead'   // made up: a new task, unless Claude just asked a question
+  expect((await v2(answer, {})).pred!.sent_as_typed).toBeNull()
+  const reply_ = await v2(answer, {}, ctxRow('x', answer, 'the made-up previous prompt', 'Shall I keep the old page?'))
+  expect([reply_.pred!.pass_reason, reply_.input]).toEqual(['reply', null])
+})
+
+test('v2 through runLive: a failed call counts as a failure for the stop rules; the call cost is logged; no text in the output', async () => {
+  const prompts = [row('cmd', '/compact'), row('tst', TEXT, 'tests', 'change'), row('risky', RISKY, 'bug_fix', 'diagnose', false, { risk_high: true })]
+  const ok = await runLive('v2', v2Arm(config, new Map(), { PATH: process.env.PATH, REPLY: v2reply({ workflow: 'diagnose', task_type: 'bug_fix' }) }),
+    prompts, join(tmp, 'v2ok'), { claude: FAKE, timeout_ms: 4000 })
+  expect(ok.rows.map((r) => [r.id, r.outcome, r.pred.sent_as_typed, r.pred.floor_applied, r.cost_usd]))
+    .toEqual([['cmd', 'ok', 'pass_through', false, null], ['tst', 'ok', null, false, 0.0005], ['risky', 'ok', null, true, 0.0005]])
+  expect(ok.md).toContain('- floor applied (Opus or above on a first turn with Haiku asked for): high-risk recall 1/1 (100%), false positives 0/2')
+  for (const f of ['rows.jsonl', 'calls.jsonl', 'summary.md']) expect(readFileSync(join(tmp, 'v2ok', f), 'utf8')).not.toContain('parseDate')
+  const six = Array.from({ length: 6 }, (_, i) => row(`e${i}`, VAGUE))
+  const bad = await runLive('v2', v2Arm(config, new Map(), { PATH: process.env.PATH, REPLY: reply({ subtype: 'success', is_error: true, result: 'x', total_cost_usd: 0.001 }) }),
+    six, join(tmp, 'v2bad'), { claude: FAKE, timeout_ms: 4000 })
+  expect([bad.rows.map((r) => r.outcome), bad.stopped]).toEqual([Array(5).fill('error'), '5 calls in a row failed'])
+  expect(bad.rows[0]!.pred).toEqual(asTyped('unsure', { risk_high: false, floor_applied: false }))
+  const slow = await runLive('v2', v2Arm(config, new Map(), PATH_ONLY), [row('a', VAGUE)], join(tmp, 'v2slow'), { claude: SLOW, timeout_ms: 300 })
+  expect([slow.rows[0]!.outcome, slow.rows[0]!.cost_usd]).toEqual(['timeout', null])
+})
+
+test('latency and the timeout rate count only the rows that made a classifier call, with n shown', async () => {
+  const prompts = [row('ack', 'yes'), row('cmd', '/compact'), row('slow', VAGUE), row('ok', 'thanks')]
+  const r = await runLive('v2', v2Arm(config, new Map(), PATH_ONLY), prompts, join(tmp, 'latency'), { claude: SLOW, timeout_ms: 300 })
+  expect(r.rows.map((x) => [x.id, x.outcome, x.pred.sent_as_typed])).toEqual([['ack', 'ok', 'pass_through'], ['cmd', 'ok', 'pass_through'],
+    ['slow', 'timeout', 'unsure'], ['ok', 'ok', 'pass_through']])
+  const line = r.md.split('\n').find((l) => l.startsWith('- latency'))!
+  expect(line).toMatch(/^- latency over the 1 rows that made a classifier call \(ms\): median (\d+), 90th \1, 95th \1; timeout rate 1\/1 \(100%\)$/)
+  expect(Number(line.match(/median (\d+)/)![1])).toBeGreaterThanOrEqual(300)   // not the gate passes' ~0 ms
+})
+
+test('the floor metric: scored only when every prediction has it; the four-arm summary marks the free arms not comparable', () => {
+  const prompts = [row('a', TEXT, 'tests', 'change', false, { risk_high: true }), row('b', VAGUE, 'feature', 'change'), row('c', 'x', 'feature', 'change')]
+  const labels = prompts.map(labelOf)
+  const preds = new Map<string, Pred>([['a', P('tests', { floor_applied: true })], ['b', P('feature', { risk_high: true, floor_applied: true })],
+    ['c', asTyped('pass_through', { pass_reason: 'ack', floor_applied: false })]])
+  const s = score('v2', labels, preds)
+  expect([s.risk, s.floor]).toEqual([{ tp: 0, fn: 1, fp: 1, negatives: 2 }, { tp: 1, fn: 0, fp: 1, negatives: 2 }])
+  expect(scoreMarkdown(s)).toContain('- risk: high-risk recall 0/1 (0%), false positives 1/2\n' +
+    '- floor applied (Opus or above on a first turn with Haiku asked for): high-risk recall 1/1 (100%), false positives 1/2\n')
+  const partial = score('mixed', labels, new Map([...preds, ['c', asTyped('pass_through', { pass_reason: 'ack' })]]))
+  expect([partial.floor, scoreMarkdown(partial).includes('floor applied')]).toEqual([undefined, false])
+  const frozen = frozenOf(prompts, (p) => P(p.task_type))
+  const free = freeArms(prompts, frozen, frozen)
+  expect(free.md).not.toContain('floor applied')   // the free arms' summary is unchanged
+  const four = freeArms(prompts, frozen, frozen, { md: '## v2 (live, run 1)\n', context: 'Context line.' })
+  expect(four.md.startsWith('# Classifier eval: four arms on the dev set (3 prompts)')).toBe(true)
+  expect(four.md).toContain('Context line.\n\n## pass-through')
+  expect(four.md).toContain('- floor applied (Opus or above on a first turn with Haiku asked for): not comparable (not routed: every prompt keeps the session\'s model)')
+  expect(four.md.match(/not comparable \(the frozen predictions lack the output kind and the domain/g)).toHaveLength(2)
+  expect(four.md.endsWith('## v2 (live, run 1)\n')).toBe(true)
+})
+
+/** A made-up session transcript under a made-up ~/.claude/projects. */
+function transcript(root: string, session: string, lines: object[]) {
+  mkdirSync(join(root, 'proj'), { recursive: true })
+  writeFileSync(join(root, 'proj', `${session}.jsonl`), lines.map((l) => JSON.stringify(l)).join('\n') + '\n')
+}
+const user = (text: string, o: object = {}) => ({ type: 'user', message: { content: text }, ...o })
+const said = (text: string, o: object = {}) => ({ type: 'assistant', message: { content: [{ type: 'text', text }] }, ...o })
+const FAKE_KEY = 'sk-ant-api03-FAKEFAKEFAKEFAKEFAKEFAKE'   // the shape of a key; not a real one
+const LONG_PREV = `first made-up prompt ${FAKE_KEY} ${'p'.repeat(400)}`
+const LONG_REPLY = `${'r'.repeat(700)} key ${FAKE_KEY} then a made-up question?`
+
+test('buildContext: the typed prompt before, and the end of the last reply, scrubbed and cut; empty when not found', () => {
+  const root = join(tmp, 'projects')
+  // The sidechain reply is the nearest one, so only its skip keeps the main reply.
+  transcript(root, 's1', [user('opening made-up prompt'), said('first reply'), user(LONG_PREV), said('middle reply'),
+    user([{ type: 'tool_result', content: 'tool output' }] as unknown as string), user('meta note', { isMeta: true }),
+    said(LONG_REPLY), said('a side reply', { isSidechain: true }), user(TEXT)])
+  const prompts = [row('second', TEXT), row('first', 'opening made-up prompt'), row('gone', VAGUE), { ...row('nosession', VAGUE), source_session: 's9' }]
+  prompts[0]!.source_session = prompts[1]!.source_session = prompts[2]!.source_session = 's1'
+  const rows = buildContext(prompts, root)
+  expect(rows.map((r) => [r.id, r.found, r.previous_prompt?.length ?? null, r.last_reply?.length ?? null]))
+    .toEqual([['second', true, 300, 600], ['first', true, null, null], ['gone', false, null, null], ['nosession', false, null, null]])
+  expect(rows[0]!.previous_prompt).toBe(LONG_PREV.replace(FAKE_KEY, '[REDACTED]').slice(0, 300))   // the typed prompt is scrubbed too
+  expect(rows[0]!.last_reply!.endsWith('key [REDACTED] then a made-up question?')).toBe(true)
+  expect(JSON.stringify(rows)).not.toContain(FAKE_KEY)
+  expect(contextLine(rows)).toMatch(/: 2 of 4 found, 1 of them first in their session; 2 with no context \(session or prompt not found\)\.$/)
+  expect(checkContext(prompts, rows).get('second')!.last_reply).toBe(rows[0]!.last_reply)
+  expect(() => checkContext([{ ...prompts[0]!, text: 'edited' }, ...prompts.slice(1)], rows)).toThrow('the context file: 1 prompt text(s) changed since the build')
+  expect(() => checkContext(prompts, [{ ...rows[0]!, last_reply: 'edited' }, ...rows.slice(1)])).toThrow('the context file: 1 row(s) changed since the build')
+  expect(() => checkContext(prompts, rows.slice(1))).toThrow('the context file: 1 prompt id(s) missing, 0 unknown')
+})
+
+test('buildContext: a summary or a brief between two typed prompts is never the previous prompt', () => {
+  const root = join(tmp, 'projects-between')
+  const between = { summary: 'This session is being continued from a previous conversation that ran out of context. made-up summary',
+    brief: 'Background (from the session that started this one): a made-up brief' }
+  for (const [s, text] of Object.entries(between)) transcript(root, s, [user('the real made-up previous prompt'), said('a made-up reply'), user(text), user(VAGUE)])
+  const prompts = Object.keys(between).map((s) => ({ ...row(s, VAGUE), source_session: s }))
+  expect(buildContext(prompts, root).map((r) => [r.id, r.previous_prompt, r.last_reply]))
+    .toEqual([['summary', 'the real made-up previous prompt', 'a made-up reply'], ['brief', 'the real made-up previous prompt', 'a made-up reply']])
+})
+
+test('the CLI: --build-context once from ~/.claude/projects, then --v2 writes the four-arm summary; refusals exit 2 before any call', () => {
+  const dir = join(tmp, 'cli-v2')
+  const home = join(dir, 'home')
+  transcript(join(home, '.claude', 'projects'), 's', [user('a made-up previous prompt'), said('a made-up reply'), user(TEXT)])
+  const prompts = [row('a', TEXT, 'tests', 'change'), row('b', '/compact', 'feature', 'change')]
+  const P_ = join(dir, 'prompts.jsonl'), V = join(dir, 'v1.jsonl'), C = join(inRuns, 'ctx.jsonl'), fake = join(dir, 'fake.sh')
+  writeJsonl(P_, prompts)
+  writeJsonl(V, frozenOf(prompts, (p) => P(p.task_type)))
+  writeFileSync(fake, '#!/bin/sh\ncat >/dev/null; printf %s "$REPLY"\n')
+  chmodSync(fake, 0o755)
+  const run = (ctx: string, ...a: string[]) => Bun.spawnSync([process.execPath, '--no-env-file', join(import.meta.dir, 'classifier-eval.ts'), '--prompts', P_,
+    '--frozen', V, '--frozen-rules', V, '--context', ctx, ...(a.includes('--claude') ? [] : ['--claude', fake]), ...a],
+    { env: { PATH: process.env.PATH, HOME: home, REPLY: v2reply({ task_type: 'tests' }) } })
+  const cli = (...a: string[]) => {
+    const r = run(C, ...a)
+    return [r.exitCode, r.stderr.toString().trim().replaceAll(relative(ROOT, dir), '<dir>')]
+  }
+  // A context path git does not ignore is refused by both commands, and nothing is written: outside the repo, or tracked ground.
+  for (const ctx of [join(dir, 'ctx.jsonl'), notIgnored]) for (const cmd of ['--build-context', '--v2']) {
+    const r = run(ctx, cmd, '--out', join(dir, 'o-refused'))
+    expect([r.exitCode, r.stderr.toString().trim(), existsSync(ctx)]).toEqual([2, `${relative(ROOT, ctx)} is not git-ignored: keep the context under evals/runs/`, false])
+  }
+  expect(cli('--v2', '--out', join(dir, 'o0'))).toEqual([2, `no evals/runs/.test-${process.pid}/ctx.jsonl: build it first with --build-context`])
+  const built = run(C, '--build-context')
+  expect([built.exitCode, built.stdout.toString().trim().split('\n').at(-1)]).toEqual([0, `-> evals/runs/.test-${process.pid}/ctx.jsonl`])
+  expect(readJsonl<ContextRow>(C).map((r) => [r.id, r.found, r.previous_prompt])).toEqual([['a', true, 'a made-up previous prompt'], ['b', false, null]])
+  expect(cli('--build-context')).toEqual([2, `evals/runs/.test-${process.pid}/ctx.jsonl exists: runs must share one context; remove it only to start over`])
+  expect(cli('--v2', '--runs', '0', '--out', join(dir, 'o1'))).toEqual([2, '--runs takes a whole number from 1'])
+  const ok = run(C, '--v2', '--runs', '2', '--out', join(dir, 'o2'))
+  expect([ok.exitCode, ok.stdout.toString().trim().split('\n').at(-1)]).toEqual([0, `-> ${relative(ROOT, join(dir, 'o2', 'combined.md'))}`])
+  // A refusal thrown from inside (a reused --out) names the folder relative to the repo too.
+  expect(run(C, '--v2', '--out', join(inRuns, 'v2')).exitCode).toBe(0)
+  expect(cli('--v2', '--out', join(inRuns, 'v2'))).toEqual([2, `evals/runs/.test-${process.pid}/v2 already holds 2 rows or calls file(s): use a new --out`])
+  const md = readFileSync(join(dir, 'o2', 'combined.md'), 'utf8')
+  for (const line of ['# Classifier eval: four arms on the dev set (2 prompts)', ': 1 of 2 found, 0 of them first in their session; 1 with no context',
+    '## v1 (frozen)', `## v2 (live, run 1)\n- ${V2_NOTE}\n- workflow right 1/2 (50%); sent as typed 1`, '- gate passes: command 1',
+    '- floor applied (Opus or above on a first turn with Haiku asked for): high-risk recall 0/0 (-), false positives 0/2',
+    '- flip rate over 2 runs: workflow 0/2 (0%)']) expect(md).toContain(line)
+  expect(md).toContain(`- classifier call limit: ${HAIKU_TIMEOUT_MS} ms`)   // the default
+  // --timeout-ms (step 5b) reaches prepare()'s call: a 1.5 s stand-in times out at 1,000 ms and answers at 3,000 ms.
+  for (const bad of ['999', '30001', '1500.5', 'x']) expect(cli('--v2', '--timeout-ms', bad, '--out', join(dir, 'o-bad'))).toEqual([2, '--timeout-ms takes a whole number from 1000 to 30000'])
+  const slow = join(dir, 'slow.sh')
+  writeFileSync(slow, '#!/bin/sh\ncat >/dev/null; sleep 1.5; printf %s "$REPLY"\n')
+  chmodSync(slow, 0o755)
+  for (const [limit, outcome] of [['1000', 'timeout'], ['3000', 'ok']] as const) {
+    expect(run(C, '--v2', '--claude', slow, '--timeout-ms', limit, '--out', join(dir, `o-${limit}`)).exitCode).toBe(0)
+    expect(readJsonl<{ id: string; outcome: string }>(join(dir, `o-${limit}`, 'rows.jsonl')).find((r) => r.id === 'a')!.outcome).toBe(outcome)
+    expect(readFileSync(join(dir, `o-${limit}`, 'summary.md'), 'utf8')).toContain(`- classifier call limit: ${limit} ms`)
+  }
+  for (const f of ['combined.md', 'summary.md', 'rows.jsonl', 'rows-r2.jsonl', 'calls.jsonl']) {
+    const t = readFileSync(join(dir, 'o2', f), 'utf8')
+    expect([f, t.includes('parseDate'), t.includes('made-up previous')]).toEqual([f, false, false])
+  }
 })
