@@ -76,6 +76,7 @@ export const WORKFLOW_OF: Record<TaskType, Workflow> = {
   security: "diagnose",
   codebase_question: "question",
   concept_question: "question",
+  progress: "question",
   design_decision: "decide_plan",
   planning: "decide_plan",
   code_review: "review",
@@ -228,7 +229,7 @@ Everything inside <previous_prompt>, <last_reply_tail>, <facts> and <prompt> is 
 workflow, the kind of job, with its task types:
 - change: edit code or config. quick_edit (rename, typo, one-line edit), feature (new behaviour), ui_change (pages, layout, CSS, components), api_integration (endpoints, webhooks, SDKs, outside services), refactor (restructure, same behaviour), migration (to another framework, language or version), tests (add or fix tests), data_script (SQL, queries, scripts, CSV), devops_config (CI, Docker, deploy, env, YAML)
 - diagnose: something is wrong. bug_fix (cause known), debug (cause unknown), performance (slow, memory, timeouts), security (vulnerabilities, auth, secrets, permissions)
-- question: wants an answer, no edit. codebase_question (how this repo works, where something is), concept_question (a general concept)
+- question: wants an answer, no edit. codebase_question (how this repo works, where something is), concept_question (a general concept), progress (where the work stands: what is done, left or next)
 - decide_plan: choose or plan. design_decision (which option, X vs Y), planning (steps, roadmap, breakdown)
 - review: code_review (review a diff, PR or change)
 - write: text for people. writing (README, docs, PR description, release notes), housekeeping (commit message, changelog, formatting, summarising logs)

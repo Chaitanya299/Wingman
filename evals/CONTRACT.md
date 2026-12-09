@@ -45,7 +45,7 @@ Only the text sent on stdin changes, so the rewrite is the only difference.
 
 ## The set, and what a conclusion can cover
 
-The set has 65 prompts from 8 repos, covering 13 of the 20 task types.
+The set has 65 prompts from 8 repos, covering 13 of the 21 task types.
 
 | Task type | Rows |
 | --- | --- |
@@ -200,6 +200,8 @@ The baseline runs this way, and the replay arms follow the same steps.
 ## Classifier (ADR-0010)
 
 Drafted on 7 December 2026 (classifier v2 step 3), before v2 is built. Every number here is **PROPOSED** and is the developer's to set. The other sections of this file do not depend on this one.
+
+**Task types (ADR-0011).** ADR-0011 added `progress`, a 21st task type, for questions about where the work stands or what comes next. ADR-0011 put it under decide_plan; ADR-0012 moved it under question, so it routes like `codebase_question`. The frozen rules-only and v1 arms never predict it. The dev-set type counts above stay as they are until the developer's re-check changes labels; the re-run then updates them.
 
 **The eval.** `evals/classifier-eval.ts` scores each arm against the confirmed labels, with counts only:
 

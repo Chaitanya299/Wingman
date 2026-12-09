@@ -338,6 +338,22 @@ test("parseReading: a type outside its workflow becomes null; a second job may s
   expect(parseReading(variant({ workflow: "unknown" }))).toMatchObject({ workflow: "unknown", task_type: null, second_job: null });
 });
 
+test("progress (ADR-0012): under question, parsed as task_type and as a second job, combined like codebase_question", () => {
+  expect(WORKFLOW_OF.progress).toBe("question");
+  const main = variant({ workflow: "question", task_type: "progress", ask: null, second_job: null });
+  expect(parseReading(main)?.task_type).toBe("progress");
+  const job = { task_type: "progress", relation: "after_main" };
+  expect(parseReading(variant({ workflow: "change", task_type: null, ask: null, second_job: job }))?.second_job).toEqual(job as ModelReading["second_job"]);
+  expect(parseReading(variant({ workflow: "decide_plan", task_type: "progress" }))?.task_type).toBeNull();
+  const as = (t: TaskType) => run("where do we stand?", { workflow: "question", task_type: t }, reliable(t));
+  const rest = (t: TaskType) => {
+    const { task_type: _, reading: __, ...r } = as(t);
+    return r;
+  };
+  expect(as("progress").task_type).toBe("progress");
+  expect(rest("progress")).toEqual(rest("codebase_question"));
+});
+
 const INVALID: [string, unknown][] = [
   ["an extra key", { ...VALID, tier: "fable" }],
   ["an extra key the model was told about elsewhere", { ...VALID, policy: "brief" }],

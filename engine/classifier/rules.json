@@ -187,6 +187,7 @@
     "concept_question": {"framework": "Teach", "tier": "sonnet", "output": "answer", "domain": "backend"},
     "design_decision": {"framework": "CRISPE", "tier": "opus", "output": "answer", "domain": "backend"},
     "planning": {"framework": "Plan", "tier": "opus", "output": "plan", "domain": "backend"},
+    "progress": {"framework": "RTF", "tier": "sonnet", "output": "answer", "domain": "backend"},
     "code_review": {"framework": "RTF", "tier": "opus", "output": "answer", "domain": "backend"},
     "writing": {"framework": "CO-STAR", "tier": "sonnet", "output": "document", "domain": "docs"},
     "data_script": {"framework": "RTF", "tier": "sonnet", "output": "code_change", "domain": "data"},

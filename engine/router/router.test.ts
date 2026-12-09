@@ -356,7 +356,30 @@ test("E38 every main type with a security or migration second job runs on Opus",
             n++;
           }
     }
-  expect(n).toBe(720); // (19 + 19 type pairs + 2 for no type) x 2 risks x 3 relations x 3 sessions
+  expect(n).toBe(756); // (20 + 20 type pairs + 2 for no type) x 2 risks x 3 relations x 3 sessions
+});
+
+// ADR-0012: progress reads the same rules.json values as codebase_question but is never delegated (R10, R11), so it
+// routes like codebase_question with delegation off (words_only, which changes nothing else), as main or second job.
+test("progress routes like codebase_question", () => {
+  let [mainDelegated, sideDelegated] = [0, 0];
+  const as = (t: TaskType, main: boolean): Partial<Classified> => {
+    const { tier, output } = RULES.types[t];
+    return main ? { workflow: "question", task_type: t, tier_hint: tier, output_kind: output } : { ...BUG_FIX, ...job(t) };
+  };
+  for (const main of [true, false])
+    for (const session of [fresh, ...ALL.map((m) => mid(m)), boundary("sonnet")])
+      for (const requested of [null, ...ALL])
+        for (const words_only of [false, true]) {
+          const r = (t: TaskType, w: boolean) => route({ classified: cls(as(t, main)), session, requested, words_only: w }, CFG);
+          const p = r("progress", words_only);
+          const q = r("codebase_question", words_only);
+          expect([p.route.delegate_to, p.side]).toEqual([null, null]); // never delegated, as either job
+          if (q.route.delegate_to) mainDelegated++;
+          if (q.side) sideDelegated++;
+          expect(JSON.stringify(p).replaceAll("progress", "codebase question")).toBe(JSON.stringify(r("codebase_question", true)));
+        }
+  expect(Math.min(mainDelegated, sideDelegated)).toBeGreaterThan(0); // codebase_question does delegate as both jobs
 });
 
 // Finding 12: PINS must match the model each agent file pins.

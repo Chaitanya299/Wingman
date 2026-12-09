@@ -2,7 +2,7 @@
 
 ## 6. Classifier and framework selector
 
-The classifier sorts each prompt into one of 20 task types, and each type maps to one of eight frameworks that fills only the slots that task needs. Your original idea of RTF for quick work and CRISPE for exploratory work survives here, as frameworks over one shared schema.
+The classifier sorts each prompt into one of 20 task types, and each type maps to one of eight frameworks that fills only the slots that task needs. (ADR-0011, 9 December 2026, adds a 21st, `progress`, for where the work stands; ADR-0012 puts it under question, routed like `codebase_question` but never handed to the scout. This section's tables predate both.) Your original idea of RTF for quick work and CRISPE for exploratory work survives here, as frameworks over one shared schema.
 
 ### The gate: when to do nothing
 

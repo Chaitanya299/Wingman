@@ -15,7 +15,7 @@ Wingman Stage B is built in the project root, `~/Downloads/Antigravity/PromptEnh
 | 1 | [`plan/01-summary.md`](plan/01-summary.md) | Why an entry point and not hooks, what already exists in this folder, the Stage B build, what gets built, assumptions | Anyone new to the project |
 | 4 | [`plan/04-design-principles.md`](plan/04-design-principles.md) | The nine rules and an example brief | Framework, interface, reviewer |
 | 5 | [`plan/05-architecture.md`](plan/05-architecture.md) | Components, how a Stage B turn works, time and size budgets | Driver, docs checker |
-| 6 | [`plan/06-classifier-and-frameworks.md`](plan/06-classifier-and-frameworks.md) | The gate, the seven labels, 20 task types, eight frameworks, split jobs, classifier output | Gate and classifier, framework, router, interface, eval |
+| 6 | [`plan/06-classifier-and-frameworks.md`](plan/06-classifier-and-frameworks.md) | The gate, the seven labels, 20 task types (21 since ADR-0011), eight frameworks, split jobs, classifier output | Gate and classifier, framework, router, interface, eval |
 | 7 | [`plan/07-context-manager.md`](plan/07-context-manager.md) | Context layers, hooks, the session ledger, pointers, cache rules | Context, docs checker |
 | 8 | [`plan/08-model-router.md`](plan/08-model-router.md) | Tiers, switch cost, routing rules, guardrails | Router |
 | 9 | [`plan/09-integration.md`](plan/09-integration.md) | Project layout, what Stage B reuses, the installed plugin, the headless driver, data contracts, commands, safety | Setup, driver, interface, docs checker, and every builder for the reuse list |

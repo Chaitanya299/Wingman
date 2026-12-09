@@ -29,7 +29,7 @@ Two requirements have no task yet (marked **none**). The lead raises them with t
 | 6.3 | 6 | Clarity test of five checks: 5 sends as written, 3 or 4 a light rewrite, 0 to 2 a full rewrite with one question if a key fact is missing | P1-1, P1-2 | not checked |
 | 6.4 | 6 | The ten-slot schema; a slot is filled only when empty and needed by the task type | P1-2 | not checked |
 | 6.5 | 6 | Labels on seven axes with the listed values | P1-1 | not checked |
-| 6.6 | 6 | 20 task types with their signals, framework and tier hint | P1-1, P1-2, P1-4 | not checked |
+| 6.6 | 6 | 20 task types (21 since ADR-0011) with their signals, framework and tier hint | P1-1, P1-2, P1-4 | not checked |
 | 6.7 | 6 | Rules decide when the top type leads clearly; below 0.7 confidence or with the top two close, one Haiku call decides | P1-1, P1-5 | not checked |
 | 6.8 | 6 | Eight frameworks: RTF, RISEN, CRISPE, CO-STAR, Investigate, Spec, Teach, Plan | P1-2 | not checked |
 | 6.9 | 6 | Split jobs: a side job on a lower tier goes to a subagent, after the main job or alongside it; a dependent second job or a same-tier pair stays in one brief | P1-1, P1-4, P1-6 | not checked |

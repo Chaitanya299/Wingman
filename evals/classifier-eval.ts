@@ -36,7 +36,7 @@ export const WORKFLOW_OF: Record<TaskType, Workflow> = {
   quick_edit: 'change', feature: 'change', ui_change: 'change', api_integration: 'change', refactor: 'change',
   migration: 'change', tests: 'change', data_script: 'change', devops_config: 'change',
   bug_fix: 'diagnose', debug: 'diagnose', performance: 'diagnose', security: 'diagnose',
-  codebase_question: 'question', concept_question: 'question',
+  codebase_question: 'question', concept_question: 'question', progress: 'question',   // progress: ADR-0011, placed by ADR-0012
   design_decision: 'decide_plan', planning: 'decide_plan',
   code_review: 'review',
   writing: 'write', housekeeping: 'write',

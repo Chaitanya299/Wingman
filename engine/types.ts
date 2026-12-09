@@ -128,8 +128,8 @@ export type TurnOutcome = { ok: true; turn: TurnResult } | { ok: false; error: T
 /** The six workflows (ADR-0010). Each one sets the rewrite policy, the routing defaults and which questions may be asked. */
 export type Workflow = "change" | "diagnose" | "question" | "decide_plan" | "review" | "write";
 
-/** The 20 task types in plan/06's table, in its order. A type refines routing and the template only where it is measured
- *  reliable (ADR-0010). */
+/** The 20 task types in plan/06's table, in its order, then `progress` (ADR-0011). A type refines routing and the template
+ *  only where it is measured reliable (ADR-0010). */
 export type TaskType =
   | "quick_edit"
   | "bug_fix"
@@ -150,7 +150,8 @@ export type TaskType =
   | "writing"
   | "data_script"
   | "devops_config"
-  | "housekeeping";
+  | "housekeeping"
+  | "progress";
 
 export type Framework = "RTF" | "RISEN" | "CRISPE" | "CO-STAR" | "Investigate" | "Spec" | "Teach" | "Plan";
 

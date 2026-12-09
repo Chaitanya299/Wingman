@@ -7,11 +7,11 @@ import { controlMessage } from '../engine/gate.ts'
 import { HAIKU_TIMEOUT_MS, loadConfig } from '../engine/pipeline.ts'
 import type { ModelReading, TaskType } from '../engine/types.ts'
 import {
-  asTyped, buildContext, checkConfirmed, checkContext, contextLine, controlCounts, failReason, flipRate, freeArms, heldoutMarkdown, labelOf,
+  asTyped, buildContext, checkConfirmed, checkContext, contextLine, controlCounts, failReason, flipRate, freeArms, heldoutLabels, heldoutMarkdown, labelOf,
   loadHeldout, passThroughArm, predictsControl, readFrozen, readJsonl, runLive, score, scoreMarkdown, textHash, v2Arm, V2_NOTE, weight, WORKFLOW_OF, WORKFLOWS,
   type ContextRow, type Frozen, type HeldoutRow, type Label, type LiveArm, type Pred, type Workflow,
 } from './classifier-eval.ts'
-import { childEnv, TASK_TYPES, type EvalPrompt } from './replay.ts'
+import { childEnv, loadPrompts, TASK_TYPES, type EvalPrompt } from './replay.ts'
 
 const tmp = mkdtempSync(join(tmpdir(), 'wingman-clfeval-'))
 // The CLI prints paths relative to the repo, and keeps the context only where git ignores it: these live under evals/runs/.
@@ -682,4 +682,30 @@ test('the CLI: --heldout refuses until every row is confirmed, logs each run and
     const t = readFileSync(f, 'utf8')
     expect([f, t.includes('parseDate'), t.includes('made-up previous')]).toEqual([f, false, false])
   }
+})
+
+test('progress (ADR-0011, ADR-0012): a dev or held-out label loads and scores as question; the frozen arms miss it without a crash', () => {
+  // A dev label (made up) loads, reads as question, and a prediction of progress is right on type and workflow.
+  const f = join(tmp, 'progress.jsonl')
+  writeJsonl(f, [row('pr', 'where do we stand on the made-up sprint', 'progress', 'question')])
+  const [dev] = loadPrompts(f)
+  const label = labelOf(dev!)
+  expect([label.task_type, label.workflow, WORKFLOW_OF.progress]).toEqual(['progress', 'question', 'question'])
+  const right = score('v2', [label], new Map([['pr', P('progress')]]))
+  expect([right.workflow.right, right.types.find((t) => t.type === 'progress')]).toEqual([1, { type: 'progress', right: 1, n: 1, predicted: 1 }])
+  // The frozen arms never predict it: v1's codebase_question keeps the workflow but misses the type; rules-only sends it on.
+  const prompts = [dev!, row('tst', TEXT, 'tests', 'change')]
+  const v1 = frozenOf(prompts, (p) => (p.id === 'pr' ? P('codebase_question') : P(p.task_type)))
+  const rules = frozenOf(prompts, (p) => (p.id === 'pr' ? asTyped('needs_model', { risk_high: false }) : P(p.task_type)))
+  const { scores } = freeArms(prompts, v1, rules)
+  for (const arm of ['rules-only', 'v1 (frozen)']) {
+    expect(scores.find((s) => s.arm === arm)!.types.find((t) => t.type === 'progress')).toEqual({ type: 'progress', right: 0, n: 1, predicted: 0 })
+  }
+  expect(scores.find((s) => s.arm === 'v1 (frozen)')!.workflow.right).toBe(2)
+  // A held-out row labelled progress passes loadHeldout and scores as question.
+  const h = join(tmp, 'progress-held.jsonl')
+  writeJsonl(h, [hrow('hp', 'random', 'what is left in the made-up sprint', 'progress')])
+  const held = loadHeldout(h)
+  expect(heldoutLabels(held).map((l) => [l.task_type, l.workflow])).toEqual([['progress', 'question']])
+  expect(heldoutMarkdown('v2', held, new Map([['hp', P('progress')]]))).toContain('- random (1 rows, 1 tasks): workflow right 1/1 (100%)')
 })

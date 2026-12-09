@@ -104,7 +104,7 @@ export interface Decision {
 
 const CHANGES = new Set<string>(["code_change", "command"]);
 const RISKY_TYPES = new Set<TaskType>(["migration", "security"]);
-const ONE_OFF = new Set<TaskType>(["housekeeping", "codebase_question"]);
+const ONE_OFF = new Set<TaskType>(["housekeeping", "codebase_question"]); // not progress: never delegated (ADR-0012)
 
 type C = RouteInput["classified"];
 /** R5: a high-risk change (auth, payments, data deletion, migrations, production config; checklist 8.8), a migration or
@@ -254,7 +254,7 @@ function splitSide(mainTier: Tier, input: RouteInput, cfg: RouterConfig): SideRo
   const rule = RULES.types[t]; // the classifier's per-type table, read, not copied
   const floor = floorOf(c, t, rule.output);
   const want = allow(higher(rule.tier === "fable" ? "opus" : rule.tier, floor), floor, cfg, false);
-  const agent = agentFor(t, want.tier);
+  const agent = t === "progress" ? null : agentFor(t, want.tier); // ADR-0012: a status question stays in the main brief
   if (rank(want.tier) >= rank(mainTier) || job.relation === "same_brief" || want.ask || !agent) return null;
   const when = job.relation === "independent" ? "alongside the main job" : "after the main job";
   const reason = `${label(t)}: ${agent} on ${Name(want.tier)} ${when}; the ${Name(mainTier)} session is not switched.`;

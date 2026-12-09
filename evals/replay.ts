@@ -154,7 +154,7 @@ export const CHECK_RERUNS = 3           // a check whose two results differ runs
 const LIMIT_RE = /usage limit|rate limit|limit reached|out of (extra )?usage/i
 export const TASK_TYPES = ['quick_edit', 'bug_fix', 'debug', 'performance', 'security', 'feature', 'ui_change',
   'api_integration', 'refactor', 'migration', 'tests', 'codebase_question', 'concept_question', 'design_decision',
-  'planning', 'code_review', 'writing', 'data_script', 'devops_config', 'housekeeping'] as const satisfies readonly TaskType[]
+  'planning', 'code_review', 'writing', 'data_script', 'devops_config', 'housekeeping', 'progress'] as const satisfies readonly TaskType[]
 
 /** Ported from tools/judge/judge.py child_env(), widened by verified-flags row 11 and the lead (4 Dec 2026): no
  *  ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE, no CLAUDE* variable except CLAUDE_CODE_OAUTH_TOKEN
