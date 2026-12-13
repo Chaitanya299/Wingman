@@ -8,6 +8,7 @@
 //              FAKE_CLAUDE_ERROR   end with an is_error result carrying this text
 //              FAKE_CLAUDE_HANG_MS wait this long after the first event (timeout and Ctrl-C tests)
 //              FAKE_CLAUDE_NO_RESULT exit 1 after the first event, with no result event
+//              FAKE_CLAUDE_STDERR  what FAKE_CLAUDE_NO_RESULT writes to stderr (default "fake claude: crashed")
 //              FAKE_CLAUDE_IGNORE_TERM ignore SIGTERM (the Ctrl-C test: the harness must SIGKILL it)
 //              FAKE_CLAUDE_CHILD   start a child that ignores SIGTERM and runs until killed (an MCP server, a tool)
 //              FAKE_CLAUDE_DETACHED the same child, but `detached` in a group of its own (a Bash tool shell or a hook)
@@ -44,7 +45,7 @@ const say = (o: unknown) => process.stdout.write(JSON.stringify(o) + '\n')
 say({ type: 'system', subtype: 'init', session_id, model, cwd: process.cwd(), tools: [], mcp_servers: [],
   claude_code_version: env.FAKE_CLAUDE_INIT_VERSION ?? FAKE_VERSION.split(' ')[0] })
 await Bun.sleep(Number(env.FAKE_CLAUDE_HANG_MS ?? 0))
-if (env.FAKE_CLAUDE_NO_RESULT) { process.stderr.write('fake claude: crashed\n'); process.exit(1) }
+if (env.FAKE_CLAUDE_NO_RESULT) { process.stderr.write(`${env.FAKE_CLAUDE_STDERR ?? 'fake claude: crashed'}\n`); process.exit(1) }
 if (env.FAKE_CLAUDE_WRITE) writeFileSync(env.FAKE_CLAUDE_WRITE, 'changed by fake claude\n')
 const answer = env.FAKE_CLAUDE_ERROR ?? env.FAKE_CLAUDE_ANSWER ?? 'Done.'
 say({ type: 'assistant', session_id, message: { role: 'assistant', model, content: [{ type: 'text', text: answer }] } })

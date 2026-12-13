@@ -6,7 +6,8 @@
 //          --claude "<command>"  (default: claude; tests use "bun evals/fake-claude.ts")
 // Per run it records: check passed, turns, total cost, cache read and write tokens, start-up time (launch to the
 // first JSON event), wall time. Method from prompt-enhancer/evals/fair.py: child_env(), the --max-cost-usd budget
-// gate (reserve before a run, settle to the real cost after), stop on a usage limit, N runs per prompt.
+// gate (reserve before a run, settle to the real cost after), stop on a usage limit, N runs per prompt. It also stops on
+// an API connection error (status api_error): one network blip would otherwise fail every row after it in seconds.
 // Start-up times are comparable only at -j 1: parallel runs share the CPU.
 // Output (prompt text, streams, answers) goes to evals/runs/, which is git-ignored: the repo is public.
 // Accepted residual risks (lead, round 3): scrub() keeps a key that follows a `/` (as in a URL path) as a path; and
@@ -152,6 +153,10 @@ export const RUN_TIMEOUT_MS = 20 * 60_000
 export const CHECK_TIMEOUT_MS = 5 * 60_000
 export const CHECK_RERUNS = 3           // a check whose two results differ runs this many more times
 const LIMIT_RE = /usage limit|rate limit|limit reached|out of (extra )?usage/i
+/** A result that never reached the API: the connection errors of code.claude.com/docs/en/errors ("Unable to connect to
+ *  API" and the coded forms listed under it), as -p reports them. Not "Request timed out" (lead, P0-4c): one long run
+ *  can hit the request deadline, and it stays run_error. */
+const API_DOWN_RE = /^API Error: (Unable to connect to API|Connection refused|Can't reach the API server|No internet route|Couldn't connect through your proxy|Connection dropped)/
 export const TASK_TYPES = ['quick_edit', 'bug_fix', 'debug', 'performance', 'security', 'feature', 'ui_change',
   'api_integration', 'refactor', 'migration', 'tests', 'codebase_question', 'concept_question', 'design_decision',
   'planning', 'code_review', 'writing', 'data_script', 'devops_config', 'housekeeping', 'progress'] as const satisfies readonly TaskType[]
@@ -358,9 +363,10 @@ async function setup(p: EvalPrompt, wt: string, env: Record<string, string>) {
 // ---- One run ----
 export interface RunRow {
   id: string; run: number; task_type: string
-  /** Left out of the numbers: limit (stopped by or after a usage limit), budget (not started, --max-cost-usd reached),
-   *  setup_error, and interrupted (cut or not started because of Ctrl-C or another stop signal). */
-  status: 'ok' | 'run_error' | 'timeout' | 'process' | 'budget' | 'limit' | 'setup_error' | 'interrupted'
+  /** Left out of the numbers: limit (stopped by or after a usage limit), api_error (the same, after an API connection
+   *  error), budget (not started, --max-cost-usd reached), setup_error, and interrupted (cut or not started because of
+   *  Ctrl-C or another stop signal). */
+  status: 'ok' | 'run_error' | 'timeout' | 'process' | 'budget' | 'limit' | 'api_error' | 'setup_error' | 'interrupted'
   success: boolean; check_flaky: boolean; check_runs: number; budget_usd: number; strict_mcp: boolean
   num_turns: number | null; total_cost_usd: number; cache_read_tokens: number; cache_write_tokens: number
   input_tokens: number; output_tokens: number; models: string[]
@@ -421,7 +427,7 @@ export interface ReplayOptions {
 export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<RunRow[]> {
   const log = o.log ?? ((s: string) => console.log(s))
   mkdirSync(o.out, { recursive: true })
-  const state = { spent: 0, limit: false }
+  const state = { spent: 0, stop: null as 'limit' | 'api_error' | null }
   const stamp = o.stamp ?? newStamp()
   const queue = [...Array(o.runs).keys()].flatMap((r) => prompts.map((p) => ({ p, run: r + 1 })))   // run 1 of all, then run 2...
   const rows: RunRow[] = []
@@ -432,7 +438,7 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
       input_tokens: 0, output_tokens: 0, models: [], other_models: [], off_model: false, claude_code_version: null, startup_ms: null, wall_ms: 0, duration_api_ms: null, subtype: null,
       permission_denials: 0, asked: false, session_id: null }
     if (live.stopping) return { ...base, status: 'interrupted' }
-    if (state.limit) return { ...base, status: 'limit' }
+    if (state.stop) return { ...base, status: state.stop }
     // The run may spend up to its --max-budget-usd, so that whole amount is reserved, never more than the cap left.
     const budget = Math.round(Math.min(PER_RUN_BUDGET_USD, o.maxCostUsd - state.spent) * 100) / 100
     if (budget < MIN_RUN_BUDGET_USD) return { ...base, status: 'budget' }
@@ -452,6 +458,7 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
       }
       const rs = await rowSettings(p.repo, p.commit, wt)
       if (live.stopping) throw new Error('stopping')
+      if (state.stop) { state.spent -= budget; return { ...base, budget_usd: 0, status: state.stop } }   // set by another job (-j > 1) meanwhile
       const t0 = performance.now()
       let first: number | null = null
       const proc = Bun.spawn([...o.claude, ...claudeArgs({ allowedTools: p.allowed_tools, budgetUsd: budget, extraDeny: rs.deny, settings: rs.settings })], {
@@ -507,8 +514,12 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
         ? result.is_error && !/^error_max/.test(result.subtype ?? '') && /limit/i.test(answer)
         : LIMIT_RE.test(stderr)
       if (limited) {
-        state.limit = true
+        state.stop = 'limit'
         return { ...row, status: 'limit', error: (answer || stderr).trim().slice(0, 300) }
+      }
+      if (result ? result.is_error && API_DOWN_RE.test(answer.trim()) : API_DOWN_RE.test(stderr.trim())) {
+        state.stop = 'api_error'
+        return { ...row, status: 'api_error', error: (answer || stderr).trim().slice(0, 300) }
       }
       if (timedOut) return { ...row, status: 'timeout' }
       if (!result) return { ...row, status: 'process', error: `exit ${code}: ${stderr.trim().slice(0, 300)}` }
@@ -597,8 +608,8 @@ const pct = (xs: number[], q: number) => {
   return s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!
 }
 
-const NOT_RUN: RunRow['status'][] = ['budget', 'limit', 'setup_error', 'interrupted']
-/** Per run index. Left out of every number: rows not run (budget, limit, setup_error, interrupted) and rows whose
+const NOT_RUN: RunRow['status'][] = ['budget', 'limit', 'api_error', 'setup_error', 'interrupted']
+/** Per run index. Left out of every number: rows not run (budget, limit, api_error, setup_error, interrupted) and rows whose
  *  check stayed flaky. */
 export function perRun(rows: RunRow[]) {
   const runs = [...new Set(rows.map((r) => r.run))].sort((a, b) => a - b)
@@ -646,6 +657,7 @@ export function summaryMarkdown(rows: RunRow[]): string {
     `${p.off_model} ran the main session on a model other than ${MODEL}` +
     (p.flaky.length ? `, flaky checks left out: ${p.flaky.join(', ')}` : '') +
     (p.not_run.limit ? `, ${p.not_run.limit} stopped by the usage limit` : '') +
+    (p.not_run.api_error ? `, ${p.not_run.api_error} stopped by an API connection error` : '') +
     (p.not_run.budget ? `, ${p.not_run.budget} not started (--max-cost-usd)` : '') +
     (p.not_run.setup_error ? `, ${p.not_run.setup_error} setup errors` : '') +
     (p.not_run.interrupted ? `, ${p.not_run.interrupted} interrupted (stopped by a signal)` : '') +
@@ -789,7 +801,7 @@ export function summarizeDirs(dirs: string[]): string {
 }
 
 /** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments (or a claude command that does not answer
- *  --version, or folders --summarize cannot combine), 3 stopped by a usage limit. */
+ *  --version, or folders --summarize cannot combine), 3 stopped by a usage limit or an API connection error. */
 export async function main(argv: string[]) {
   if (argv.includes('--summarize')) {
     const dirs: string[] = []
@@ -881,6 +893,10 @@ export async function main(argv: string[]) {
   if (left.stale.length) console.log(`other worktrees under the same folders (other or killed invocations; not removed): ${left.stale.join(', ')}`)
   if (rows.some((r) => r.status === 'limit')) {
     console.error('stopped: usage limit reached; rows after it were not run (status "limit")')
+    return 3
+  }
+  if (rows.some((r) => r.status === 'api_error')) {
+    console.error('stopped: API connection error; rows after it were not run (status "api_error")')
     return 3
   }
   return 0

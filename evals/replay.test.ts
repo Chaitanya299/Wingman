@@ -505,11 +505,42 @@ test('usage limit: the row that hits it is marked limit, nothing after it runs, 
     replay(loadPrompts(f), opts('out3')))
   expect(rows.map((r) => r.status)).toEqual(['limit', 'limit'])
   expect(rows[0]!.error).toContain('usage limit')
+  expect(rows[1]!.budget_usd).toBe(0)   // never started
   expect(perRun(rows)[0]!.n).toBe(0)
   const code = await withFake({ FAKE_CLAUDE_ERROR: 'Claude AI usage limit reached' }, () =>
     main(['--prompts', f, '--cases', cases, '--worktrees', wt, '--claude', FAKE.join(' '), '--runs', '1',
       '--max-cost-usd', '10', '--out', join(tmp, 'out3b')]))
   expect(code).toBe(3)
+  expect(worktreeCount()).toBe(0)
+})
+
+test('API connection error: the row is api_error, nothing after it runs, main exits 3; another error stays run_error', async () => {
+  const f = promptsFile('api-error.jsonl', [prompt('a', 'true'), prompt('b', 'true')])
+  const down = 'API Error: Unable to connect to API: SSL certificate has expired'
+  const rows = await withFake({ FAKE_CLAUDE_ERROR: down }, () => replay(loadPrompts(f), opts('out-api')))
+  expect(rows.map((r) => r.status)).toEqual(['api_error', 'api_error'])
+  expect(rows[0]!.error).toBe(down)
+  expect(rows[1]!.budget_usd).toBe(0)   // never started
+  expect(perRun(rows)[0]!.n).toBe(0)
+  expect(summaryMarkdown(rows)).toContain('2 stopped by an API connection error')
+  const code = await withFake({ FAKE_CLAUDE_ERROR: down }, () =>
+    main(['--prompts', f, '--cases', cases, '--worktrees', wt, '--claude', FAKE.join(' '), '--runs', '1',
+      '--max-cost-usd', '10', '--out', join(tmp, 'out-api-b')]))
+  expect(code).toBe(3)
+  expect(worktreeCount()).toBe(0)
+  for (const [i, e] of ['API Error: 500 Internal server error', 'API Error: Request timed out'].entries()) {
+    const other = await withFake({ FAKE_CLAUDE_ERROR: e }, () => replay(loadPrompts(f), opts(`out-api-c${i}`)))
+    expect(other.map((r) => r.status)).toEqual(['run_error', 'run_error'])   // no stop: the next row still runs
+  }
+  // No result event, the error on stderr only: the same stop.
+  const bare = await withFake({ FAKE_CLAUDE_NO_RESULT: '1', FAKE_CLAUDE_STDERR: 'API Error: Unable to connect to API (ECONNREFUSED)' }, () =>
+    replay(loadPrompts(f), opts('out-api-d')))
+  expect(bare.map((r) => r.status)).toEqual(['api_error', 'api_error'])
+  expect(bare[1]!.budget_usd).toBe(0)
+  // -j 2: b is still in its setup when a sets the stop, so b's claude never starts.
+  const slow = [prompt('a', 'true'), prompt('b', 'true', { setup: 'sleep 1.5' })]
+  const par = await withFake({ FAKE_CLAUDE_ERROR: down }, () => replay(slow, opts('out-api-e', { jobs: 2 })))
+  expect(par.find((r) => r.id === 'b')).toMatchObject({ status: 'api_error', budget_usd: 0, num_turns: null })
   expect(worktreeCount()).toBe(0)
 })
 
