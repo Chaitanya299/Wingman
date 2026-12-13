@@ -306,6 +306,10 @@ export interface DecisionLogEvent {
   route: Route | null;
   chars_added: number;
   enhancer_latency_ms: number;
+  /** The gate and rules alone, before any model call (evals/CONTRACT.md, Part A); null when they did not run. */
+  rules_ms: number | null;
+  /** The sent text's length, kept even with --no-text (evals/CONTRACT.md, Part A). */
+  sent_chars: number;
   /** True when the prompt was sent as written. */
   pass_through: boolean;
   /** Why it went as it did: a gate pass reason, "raw", "error", "unsure", "unknown", "as typed", "facts", "brief",

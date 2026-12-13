@@ -177,6 +177,8 @@ export interface PrepareOptions {
   classified?: ClassifierResult;
   /** The Ask's model call, so the decision log of the answered turn still records it. */
   call?: ClassifierCall | null;
+  /** The Ask's gate-and-rules time, for the same reason. */
+  rules_ms?: number | null;
   /** A model the developer named for this task. */
   requested?: Tier | null;
   /** --raw: send as typed, no classifying or routing. */
@@ -223,6 +225,8 @@ export interface Ready {
   /** Wingman asked the developer before this turn. */
   asked: boolean;
   latency_ms: number;
+  /** The gate and rules alone, before any model call (evals/CONTRACT.md, Part A); null when they did not run. */
+  rules_ms: number | null;
 }
 
 /** The rewriter needs facts only the developer has. Show the questions, then call prepare() with the answers. */
@@ -235,6 +239,8 @@ export interface Ask {
   /** Pass it back with the answers. */
   call: ClassifierCall | null;
   latency_ms: number;
+  /** Pass it back with the answers, like `call`. */
+  rules_ms: number | null;
 }
 
 export type Prepared = Ready | Ask;
@@ -257,13 +263,14 @@ export function routeView(c: ClassifierResult): Pick<RouteInput, "classified" | 
 export async function prepare(prompt: string, state: SessionState, opts: PrepareOptions): Promise<Prepared> {
   const t0 = performance.now();
   const ms = () => Math.round(performance.now() - t0);
+  let rules_ms = opts.rules_ms ?? null;
   // Checklist 4.8: a pass-through keeps the session's model; on a first turn, the configured default.
   const pass = (text: string, reason: Ready["reason"], extra: Partial<Ready> = {}): Ready => {
     const model = state.model ?? opts.config?.default_tier ?? "sonnet";
     return {
       kind: "ready", prompt, text, pass_through: true, reason, secret: hasSecret(prompt), classified: null, call: null,
       decision: null, added: [], dropped: [], model, effort: state.effort ?? fitEffort(EFFORT_LEVELS[model], "medium"),
-      asked: false, latency_ms: ms(), ...extra,
+      asked: false, latency_ms: ms(), rules_ms, ...extra,
     };
   };
   // ADR-0010 fail-open, after a failed call or an "unknown" workflow: the typed prompt, on the model the router picks
@@ -306,7 +313,9 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
     let c = opts.classified;
     let call = opts.call ?? null;
     if (!c) {
+      const r0 = performance.now();
       const d = decide(prompt, ctx);
+      rules_ms = Math.round((performance.now() - r0) * 10) / 10;
       if ("pass_through" in d) return pass(d.pass_through.text, d.pass_through.reason);
       if (opts.haiku === false) return asTyped("unsure", null, d.facts);
       const res = await askClassifier(modelInput(prompt, ctx, d.facts), opts.haiku);
@@ -318,7 +327,7 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
     if (c.workflow === "unknown") return asTyped("unknown", call, c);
     const answers = opts.answers;
     const rw = rewrite({ result: c, answers });
-    if (rw.kind === "ask") return { kind: "ask", questions: rw.questions, interview: rw.interview, classified: c, call, latency_ms: ms() };
+    if (rw.kind === "ask") return { kind: "ask", questions: rw.questions, interview: rw.interview, classified: c, call, latency_ms: ms(), rules_ms };
 
     // "pass" (and a long prompt) sends the developer's words only, so nothing that needs a line added: no delegation and no
     // split. The model choice and the risk floor, both jobs' types included, still apply.
@@ -360,7 +369,7 @@ export async function prepare(prompt: string, state: SessionState, opts: Prepare
       kind: "ready", prompt, text, pass_through: false, reason,
       secret: hasSecret(prompt) || hasSecret(text), classified: c, call, decision, added,
       dropped: rw.kind === "brief" ? rw.dropped : [], model: decision.session_model, effort: decision.session_effort,
-      asked: answers !== undefined, latency_ms: ms(),
+      asked: answers !== undefined, latency_ms: ms(), rules_ms,
     };
   } catch (e) {
     return pass(prompt, "error", { error: e instanceof Error ? e.message : String(e) });
@@ -529,6 +538,8 @@ export async function send(p: Ready, state: SessionState, opts: SendOptions): Pr
     route: p.decision?.route ?? null,
     chars_added: Math.max(0, p.text.length - p.prompt.length),
     enhancer_latency_ms: p.latency_ms,
+    rules_ms: p.rules_ms,
+    sent_chars: p.text.length,
     pass_through: p.pass_through,
     reason: p.reason,
     asked_question: p.asked,

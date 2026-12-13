@@ -397,6 +397,21 @@ test("send: context_tokens is the last main-session request, not the whole run",
   expect(seen).toHaveLength(6); // the caller's onEvent still gets every event
 });
 
+test("send: the log keeps the gate-and-rules time and the sent length, through an Ask and with --no-text (contract Part A)", async () => {
+  const pr = "Rename `the payroll export handling` in src/export.ts; npm test must pass.";
+  const a = await prepare(pr, newSession(), { config, haiku: haiku(reply({ ask: { slot: "value", question: "What should the payroll export be called?" } })) });
+  if (a.kind !== "ask") throw new Error("expected ask");
+  expect(a.rules_ms).toBeGreaterThanOrEqual(0);
+  const p = ready(await prepare(pr, newSession(), { config, answers: { value: "exportPay" }, classified: a.classified, call: a.call, rules_ms: a.rules_ms }));
+  expect(p.rules_ms).toBe(a.rules_ms);
+  const r = await send(p, newSession(), { cwd: tmp(), run: { claude: fake, env }, no_text: true });
+  if (r.kind !== "turn") throw new Error("expected a turn");
+  expect(r.event).toMatchObject({ rules_ms: a.rules_ms, sent_chars: p.text.length, rewritten_text: null });
+  expect(ready(await prepare("fix the login", newSession(), { config, raw: true })).rules_ms).toBeNull();
+  expect(ready(await prepare("continue", newSession(), { config })).rules_ms).toEqual(expect.any(Number)); // gate pass-through
+  expect(ready(await prepare("fix the login", newSession(), { config, haiku: false })).rules_ms).toEqual(expect.any(Number)); // as typed
+});
+
 test("send: --no-text also leaves the prompt's file names, backticked spans and the model's question out of the log", async () => {
   const pr = "Rename `the payroll export handling` in src/export.ts; npm test must pass.";
   const a = await prepare(pr, newSession(), { config, haiku: haiku(reply({ ask: { slot: "value", question: "What should the payroll export be called?" } })) });

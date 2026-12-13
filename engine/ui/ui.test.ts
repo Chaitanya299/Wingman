@@ -93,6 +93,7 @@ test("review mode: the model's question first, then the brief with framework, mo
   expect(events).toHaveLength(1);
   expect(events[0]!.asked_question).toBe(true);
   expect(events[0]!.classifier_call).toMatchObject({ outcome: "ok" }); // the Ask's call, logged with the answered turn
+  expect(events[0]!.rules_ms).toEqual(expect.any(Number)); // and its gate-and-rules time
 });
 
 test("the pass policy: the question, then the typed words and the answer, with no review screen", async () => {
@@ -113,6 +114,7 @@ test("Enter skips the model's question: the prompt still goes routed, above the 
   expect(second!.prompt).toBe("fix the payment webhook"); // the skipped slot adds no line
   expect(model(second!.argv)).toBe("opus"); // payments: the floor lifts it off the session's Sonnet
   expect(events[1]).toMatchObject({ reason: "as typed", asked_question: true, classifier_call: { outcome: "ok" }, route: { model: "opus" } });
+  expect(events[1]!.rules_ms).toEqual(expect.any(Number));
 });
 
 test("a second job runs on its own only from the review screen until the replay shows splitting helps (ADR-0010)", async () => {
@@ -281,6 +283,7 @@ test("wingman run: one scripted turn, JSON out; a question is skipped, and the t
   expect(r.out).toMatchObject({ ok: true, reason: "as typed", unanswered: ["What happens when you try to log in?"], framework: null });
   expect(JSON.parse(String(r.out.answer)).prompt).toBe("fix the login");
   expect(events[0]).toMatchObject({ classifier_call: { outcome: "ok" }, route: { model: "opus" } }); // login: the risk floor
+  expect(events[0]!.rules_ms).toEqual(expect.any(Number)); // carried past the skipped question
   const ok = await runOnce(CLEAR, opts());
   expect(ok.out).toMatchObject({ ok: true, reason: "as typed", framework: null }); // as typed: no framework
 });
@@ -396,9 +399,11 @@ test("a named model holds for its task: a new task drops it, unless it was named
     "/set model fable", CLEAR, "what else calls parseConfig in engine/router/index.ts?",
     "what calls writeLog in engine/pipeline.ts?", "/set model fable", "what calls loadConfig in engine/ui/session.ts?",
   ]);
-  expect(await runSession(s.io, opts([], { mode: "auto" }))).toBe(0);
+  const events: DecisionLogEvent[] = [];
+  expect(await runSession(s.io, opts(events, { mode: "auto" }))).toBe(0);
   expect(s.sent().map((t) => model(t.argv))).toEqual(["fable", "fable", expect.not.stringMatching("fable"), "fable"]);
   expect(s.outs.filter((o) => o === "model: picked per turn again (new task)")).toHaveLength(1);
+  expect(events.map((e) => e.rules_ms)).toEqual(Array(4).fill(expect.any(Number))); // the re-route keeps it too
 });
 
 test("SIGTERM leaves at once with 143, through the exit hooks", async () => {

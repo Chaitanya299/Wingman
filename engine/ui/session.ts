@@ -160,7 +160,7 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
       if (requested && sentSince > 0 && p.classified?.topic_shift) {
         requested = null;
         io.out("model: picked per turn again (new task)");
-        p = await prepare(typed, state, { config: o.config, raw, haiku: o.haiku, classified: p.classified, call: p.call });
+        p = await prepare(typed, state, { config: o.config, raw, haiku: o.haiku, classified: p.classified, call: p.call, rules_ms: p.rules_ms });
       }
       // The classifier needs facts: ask, wait for the answers, then rewrite (checklists 4.4, 6.12).
       if (p.kind === "ask") {
@@ -174,7 +174,7 @@ export async function runSession(io: IO, o: SessionOptions): Promise<number> {
           // The turn is still routed, with its risk floor and its logged call (round-2 review, finding 1).
           answers[q.slot] = a.trim();
         }
-        p = await prepare(typed, state, { config: o.config, answers, classified: p.classified, call: p.call, haiku: o.haiku, requested });
+        p = await prepare(typed, state, { config: o.config, answers, classified: p.classified, call: p.call, rules_ms: p.rules_ms, haiku: o.haiku, requested });
         if (p.kind === "ask") { io.out("still missing facts; not sent"); continue; } // ponytail: unreachable, every slot is answered
       }
 
@@ -229,7 +229,7 @@ export async function runOnce(prompt: string, o: SessionOptions): Promise<{ code
   if (p.kind === "ask") {
     unanswered = p.questions.map((q) => q.q);
     const skipped = Object.fromEntries(p.questions.map((q) => [q.slot, ""]));
-    p = await prepare(prompt, state, { config: o.config, answers: skipped, classified: p.classified, call: p.call });
+    p = await prepare(prompt, state, { config: o.config, answers: skipped, classified: p.classified, call: p.call, rules_ms: p.rules_ms });
   }
   if (p.kind === "ask") return { code: 1, out: { ok: false, error: "the prompt could not be prepared" } };
   if (p.decision?.ask) return { code: 2, out: { ok: false, error: `needs confirmation: ${p.decision.route.reason}` } };
