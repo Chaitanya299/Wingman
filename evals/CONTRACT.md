@@ -64,7 +64,7 @@ The set has 65 prompts from 8 repos, covering 13 of the 21 task types.
 
 These 21 rows come from 5 repos: orient 10, PR-Review-Tool 4, portfolio 4, the job crawler 2 and full-stack 1. None is on Jarvis. Ten of the 21 come from one repo, so a result on them leans on orient.
 
-Conclusions cover only the 13 task types in the set. Seven types have no rows, and the result says nothing about them: performance, debug, api_integration, migration, tests, code_review and data_script.
+Conclusions cover only the 13 task types in the set. Eight types have no rows, and the result says nothing about them: performance, debug, api_integration, migration, tests, code_review, data_script and progress.
 
 ## Metrics
 
@@ -120,6 +120,8 @@ Until it does, Part A cannot be judged, and the gate cannot pass.
 - For each prompt, take rewritten's mean success over its valid runs, minus plain's.
 - Δ is the mean of those differences over prompts, with a paired-t 95% range.
 - P1-7's comparison step computes these from both arms' runs.jsonl. It is not built yet.
+  - Types come from the current evals/prompts.jsonl, joined by id; runs.jsonl's `task_type` is not used for grouping. Labels are left out of `prompts_hash`, so a relabel between arms leaves the hashes equal.
+  - A run input never lives inside a row's `v2` object, which `prompts_hash` leaves out. If a run ever reads a `v2` field, such as `previous_excerpt` as the classifier's context, that field moves out of `v2` first.
 - A prompt needs at least 2 valid runs in each arm, or it is excluded and listed. **PROPOSED.**
 - Prompts that fail every run in both arms are dropped, as in sprint 3, and their count is reported.
 - Δ is reported over the 21 bug_fix and feature prompts, over bug_fix alone, over feature alone, over all prompts, and by task type.

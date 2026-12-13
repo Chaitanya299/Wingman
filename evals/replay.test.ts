@@ -6,7 +6,7 @@ import { dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addWorktree, asks, checkBaseline, childEnv, claudeArgs, DISALLOWED_TOOLS, leftoverWorktrees, loadPrompts, mainModels,
-  newStamp, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, summarizeDirs, treeHash, versionCheckLine, worktreePath, main, parseStream, perRun, replay, runCheck,
+  newStamp, promptsHash, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, summarizeDirs, treeHash, versionCheckLine, worktreePath, main, parseStream, perRun, replay, runCheck,
   summaryMarkdown, usageTotals, type EvalPrompt, type RunRow } from './replay.ts'
 import { promptsFrom, scrub, stillSecret } from './extract.ts'
 
@@ -301,10 +301,12 @@ const rowsOf = (dir: string) => readFileSync(join(dir, 'runs.jsonl'), 'utf8').tr
 
 test('the Claude Code version is asked once at the start and written to meta.json and summary.md', async () => {
   const out = join(tmp, 'out-version')
-  expect(await main(mainArgs('version', out))).toBe(0)
+  const args = mainArgs('version', out)
+  expect(await main(args)).toBe(0)
   const meta = JSON.parse(readFileSync(join(out, 'meta.json'), 'utf8'))
   expect(meta.claude_version).toBe(FAKE_VERSION)
   for (const k of ['prompts_hash', 'cases_hash', 'harness_hash']) expect(meta[k]).toMatch(/^[0-9a-f]+$/)   // hashes only
+  expect(meta.prompts_hash).toBe(promptsHash(args[1]!))   // the label-free hash, not the whole file's
   expect(rowsOf(out).map((r) => r.claude_code_version)).toEqual(['0.0.0-fake'])   // from the init event
   // summary.md: the version and its row check on top, then the single-folder summary exactly as summaryMarkdown() writes it
   expect(readFileSync(join(out, 'summary.md'), 'utf8')).toBe(`Claude Code version: ${FAKE_VERSION}\n` +
@@ -341,6 +343,26 @@ test('the cases hash ignores .DS_Store and Python bytecode, not a real change', 
   expect(treeHash(dir)).toBe(h)
   writeFileSync(join(dir, 'c1', 'check.sh'), 'false\n')
   expect(treeHash(dir)).not.toBe(h)
+})
+
+test('prompts_hash ignores labels: a relabel keeps it, a change to the text or the check changes it', () => {
+  const file = join(tmp, 'hash-prompts.jsonl')
+  const row = { id: 'h1', text: 'fix it', task_type: 'bug_fix', source_session: 's', repo: '/r', commit: 'c', check: 'true',
+    note: 'why the check', v2: { workflow: 'change', blind: false } }
+  const at = (r: object) => { writeFileSync(file, JSON.stringify(r) + '\n'); return promptsHash(file) }
+  const h = at(row)
+  expect(at({ ...row, task_type: 'progress', note: 'relabelled', v2: { workflow: 'question', blind: true } })).toBe(h)
+  expect(at({ ...row, text: 'fix that' })).not.toBe(h)
+  expect(at({ ...row, check: 'false' })).not.toBe(h)
+  expect(at({ ...row, setup: 'cp a b' })).not.toBe(h)   // a field not named in UNHASHED_FIELDS is hashed
+  expect(at({ ...row, allowed_tools: ['Bash(npm test)'] })).not.toBe(h)
+  expect(at({ ...row, repo: '/r2' })).not.toBe(h)
+  expect(at({ ...row, commit: 'c2' })).not.toBe(h)
+  const two = [row, { ...row, id: 'h2' }]
+  writeFileSync(file, two.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  const order = promptsHash(file)
+  writeFileSync(file, two.reverse().map((r) => JSON.stringify(r)).join('\n') + '\n')
+  expect(promptsHash(file)).not.toBe(order)   // row order counts
 })
 
 test('an update mid-pass: a row whose init event reports another version is counted, and --summarize refuses the pass', async () => {

@@ -711,6 +711,17 @@ export function treeHash(dir: string): string {
   const files = (readdirSync(dir, { recursive: true }) as string[]).filter((f) => !stray(f) && statSync(join(dir, f)).isFile()).sort()
   return hash(files.map((f) => `${f}\0${hash(readFileSync(join(dir, f)))}`).join('\n'))
 }
+/** Row fields no run reads: the labels (task_type, the v2 object) and the human note. A relabel keeps prompts_hash, so
+ *  passes before and after it still combine. Every other field is hashed, a new one too. */
+export const UNHASHED_FIELDS = ['task_type', 'v2', 'note'] as const
+/** Bun.hash of the prompt set as the runs see it: each row in file order, its unhashed fields left out. */
+export function promptsHash(path: string): string {
+  return hash(readFileSync(path, 'utf8').split('\n').filter((l) => l.trim()).map((l) => {
+    const r = JSON.parse(l)
+    for (const k of UNHASHED_FIELDS) delete r[k]
+    return JSON.stringify(r)
+  }).join('\n'))
+}
 /** The harness: this file and the check helper it hands to every check. */
 export const harnessHash = () => hash(['replay.ts', 'copy-hidden.sh'].map((f) => hash(readFileSync(join(import.meta.dir, f)))).join(':'))
 
@@ -856,7 +867,7 @@ export async function main(argv: string[]) {
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'meta.json'), JSON.stringify({ prompts: prompts.length, runs, jobs, claude, claude_version, model: MODEL,
     effort: EFFORT, args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString(),
-    prompts_hash: hash(readFileSync(promptsPath)), cases_hash: treeHash(cases), harness_hash: harnessHash() }, null, 2))
+    prompts_hash: promptsHash(promptsPath), cases_hash: treeHash(cases), harness_hash: harnessHash() }, null, 2))
   console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs -> ${out}`)
   const rows = await replay(prompts, o)
   if (live.stopping) await live.stopped   // a signal: its worktrees are gone before they are counted
