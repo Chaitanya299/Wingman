@@ -426,6 +426,145 @@ Lead's rerun: 466 tests pass, tsc has 0 errors. Review (handoffs/C2-6r-review.md
 1. The state doc and this log were behind; now updated.
 2. Under a "brief" policy, the type-agnostic `scout_first` modifier can still tell the main session to start with the scout on a whole-repo status question. Lead: deferred to P1-7, with the RTF wording for `progress`.
 
+Committed (`fd8f31f`).
+
+13 December 2026. The developer: "delete the jarvis worktree. i will do the heldout labels after sometime ... start the dev-set rerun and held-out, do the p1-7, p0-5, phase 0 gate also start it." Lead's reading and actions:
+- The P1-6 live-check worktree of Jarvis is removed. It was on a detached HEAD, with 19 lines of the live check's own edits from 5 December. `git -C ~/jarvis worktree list` now shows only the main checkout.
+- The held-out run waits for the developer's labels: `--heldout` refuses until every row is confirmed. P1-7 waits for them too: ADR-0010 says "P1-7 waits for v2 to be evaluated", and the held-out set decides `reliable_types`.
+- P1-7's rewrite arms also wait for two decisions by the developer:
+  - who answers Wingman's questions during a replay (CONTRACT.md, "Questions Wingman asks during a replay");
+  - the PROPOSED numbers.
+- The baseline is approved by the developer's "do ... phase 0 gate" after the lead showed its cost ($66–330 API-equivalent for 3 passes). The lead uses the contract's PROPOSED cap ($110 for pass 1, then 1.5 × pass 1's real cost) and its PROPOSED Phase 0 gate (success spread at most 0.10, cost-per-completed spread at most 25% of the median). Every stop condition stays.
+- Before the baseline (handoffs/P0-4b-baseline-prep.md, eval):
+  - the dev-set rerun for CLASSIFIER_VERSION 3c83f226849b;
+  - `prompts_hash` stops hashing labels, so relabelling a dev row later does not break the baseline-to-P1-7 comparison.
+- P0-5 (handoffs/P0-5-switch-tests.md, a second eval agent): built with a fake claude first. The live run is capped at $10 API-equivalent and timed between baseline passes, so plan-usage readings are not skewed.
+- P1-7 prerequisite, Part A of the contract (lead): the Haiku call's time, outcome and cost were already logged (`classifier_call`). The decision log now also keeps:
+  - `rules_ms`, the gate and rules alone, carried through an Ask like `call`;
+  - `sent_chars`, kept even with `--no-text`.
+  One new pipeline test checks both. Breaking either field, or the Ask carry, makes it fail. 36 pipeline tests pass, tsc is clean.
+- Results of the P0-4b prep (eval):
+  - **Dev rerun** ($0.058): workflow right on 54/65 (step 5c: 53), type 36/65 (41), floor 6/10 with 1 false positive (0), 0 of 189 calls timed out.
+  - The 3 dev `progress` candidates are picked as `progress` in every run. Relabelled, workflow would be 57/65 and type 39/65.
+  - The slowest call took 5.8 s against the 6 s limit (step 5c: 5.2 s). Watch it on the held-out run.
+  - CONTRACT.md:67 now says eight types have no rows.
+  - **`prompts_hash`** leaves out `task_type`, `v2` and `note`; every other field is hashed.
+- Review (handoffs/P0-4b-review.md): pass, with three low findings:
+  1. P1-7 takes types from the current prompts.jsonl, not from runs.jsonl. CONTRACT.md Part B now says so, and that no run input lives in `v2`.
+  2. The lead's tests now cover `rules_ms` on the gate pass-through, the as-typed send and all three carries in session.ts. Dropping each carry fails a test.
+  3. The hash test now covers `allowed_tools`, `repo`, `commit` and row order.
+- 475 tests pass and tsc is clean. One UI test failed once, while an agent's tests ran at the same time. It then passed 3 runs in a row.
+- P0-5 is built: 7 model turns, about $2.66 expected and $4.48 at worst, about 13 minutes. Its review (handoffs/P0-5-review.md) went to the reviewer by message, because a hook blocked spawning a second reviewer.
+- Committed: `316e9e5` (`prompts_hash` and CONTRACT.md) and `21536af` (`rules_ms` and `sent_chars`).
+- P0-5 review: needs changes, round 1.
+  - Medium: Jarvis's tracked settings set a `fallbackModel`, so a turn that falls back from Opus would go unnoticed.
+  - Five lows: untested guards, small cap overshoots, ways to misread (a) to (c) and `/usage`, absolute paths in the summary, and one request per turn assumed.
+  - The findings went word for word to the builder (handoffs/P0-5-round2.md). The re-review brief is handoffs/P0-5-rereview.md.
+- Baseline pass 1 started 13 December, 16:07 UTC: `bun run evals/replay.ts --runs 1 -j 1 --max-cost-usd 110 --out evals/runs/baseline-p1`.
+  - Versions are in the git-ignored evals/runs/baseline-notes.txt: claude 2.1.337, node 26.11.1, python3 3.12.7, Jarvis venv 3.12.15.
+  - Snapshot 0 is in evals/runs/baseline-snap-0.txt.
+  - This repo is one of the 8 snapshot repos (the `wingman` rows), so during a pass nobody commits or adds, deletes or renames a file in it.
+  - Each pass is bracketed by its own before and after snapshots. P0-5's live run and its commit happen between passes.
+- P0-5 round 2 is done: all six findings fixed, 15 switch tests, and each of 17 removed guards fails a test. Lead rerun: 483 pass, tsc clean, the estimate unchanged at $2.66, and git status unchanged.
+  - The new stop rules: a main-thread model that differs, no prompt tokens, any listed tool, and one request per turn (message ids and num_turns).
+  - Open risk: num_turns of 1 on a no-tool turn is inferred, not seen yet. If it's wrong, the run stops after A1, at about $1.02.
+  - The re-review (round 2 of 2) went to the reviewer by message.
+- P0-5 re-review: needs changes again. Round 2 of 2 failed, so the lead stops and asks the developer (lead rule). Three lows, none about cost, the cap or isolation:
+  1. The new label check calls correct prose answers `wrong-label`, for example "w1 for north".
+  2. The username is still in the summary, inside the dashed session-folder name.
+  3. 4 mutations fail no test: the probe cost, the remaining budget, the uncached values, and `since_same_model_ms`.
+  - num_turns: the A1 inference holds (5 real streams). Resumed turns have not been seen; a false stop would cost about $1.09 at A2.
+  - Optional fix: apply the num_turns stop only on a session's first turn.
+- Developer: "One more fix round".
+  - Round 3 decisions:
+    - drop `wrong-label` and record the nearest labels, with the pairing judged by hand in the write-up;
+    - replace the dashed home path;
+    - add asserts for M21, M20b, M26 and M30;
+    - apply the num_turns stop only on a session's first turn.
+  - The round 3 handoff is appended to handoffs/P0-5-round2.md, and its check brief to P0-5-rereview.md. New files would have changed the baseline's `git status` snapshot.
+- P0-5 round 3: the check passed.
+  - Lead rerun: 16 switch tests pass 3 runs in a row, the full suite is 484 pass, tsc is clean, and the estimate and git status are unchanged.
+  - Reviewer: 39 of 40 mutations caught. The one missed (R6, a multi-word answer's nearest labels) doesn't matter.
+  - One Low test gap remains: the 150 ms window is wider than a fake turn (about 50 ms), so a gap measured from the turn's start passes (M30c, M30d). The builder is fixing it in the test only: the fake sleeps about 300 ms per turn in the full run. The lead checks it; there is no further review round.
+  - The live run goes after baseline pass 1, then the commit.
+- P0-5's test gap is closed: the fake's model turns sleep 300 ms in the full run (test file +3 −1).
+  - Lead check: a gap shifted by a turn's length (+350 ms) now fails a test, and the switch tests pass 3 runs in a row.
+  - A fixed +140 ms offset (M30d) still passes. The lead accepts that: no plausible edit makes it, and a 20 ms window would risk false failures on a busy machine.
+  - P0-5 is ready for its live run after baseline pass 1.
+- Baseline pass 1 ended at 17:25 UTC (started 16:07). The before and after snapshots match.
+  - It is not usable: 28 rows ok (20 checks passed), 37 `run_error`, $26.73 spent.
+  - The cause was the network, not the harness. From 16:56:37 to about 16:57:55 UTC, every call failed with "API Error: Unable to connect to API: SSL certificate has expired".
+  - Each failing row took about 2 s, so the harness ran through 36 prompts during that outage. Plan usage was fine (five-hour window at 39%), and the connection was healthy again by 17:26.
+  - Decision (lead): rerun pass 1 in full, in a new folder; baseline-p1 is kept.
+  - First, P0-4c (handoffs/P0-4c-api-error-stop.md) makes replay.ts stop on a connection error, like a usage limit.
+  - Cost: about $27 is already spent, and about $55 per full pass expected (28 rows averaged about $0.83). That gives about $190 for the whole baseline, inside the $66–330 range approved.
+- P0-5's live run started between passes, with its write-up to follow (evals/switch-tests.md).
+- P0-4c is built: `api_error` stops the pass like `limit`; "Request timed out" stays `run_error` (lead). Lead rerun: 485 pass, tsc clean, and removing the branch gives 1 fail. In review (handoffs/P0-4c-review.md).
+- P0-5 live run: partial, $1.37 of the $10 cap.
+  - Attempt 1 (17:26 UTC, $0): stopped by the start guard, because Glob and Grep were listed. The builder added them to the deny list (2 lines, unreviewed; now in the P0-4c review) and ran again.
+  - Attempt 2 (17:28 UTC): A1 ran on Opus. A2 was refused: Opus 5.5's safeguards flagged the (c) question as a request for its internal reasoning. The harness stopped, as designed, and nothing was retried or rephrased.
+  - (a), Opus only: A1's prompt was 164K tokens (about 2.1 characters per token), all written to the one-hour cache, $1.31. That makes an uncached Opus re-read $8 per million tokens, twice plan/08's floor.
+  - (b) was not measured. A2, the same-model control, read the conversation from cache at $0.068.
+  - (c) was not measured. A1's thinking stream had no summary text, and the question is flagged.
+  - `/usage` works headless as a `-p` prompt, at $0. It read 51% (five-hour) and 16% (week) both before and after A1.
+  - The write-up is evals/switch-tests.md, 134 lines. The Jarvis worktree is removed.
+  - The builder's 1 failing test came from the lead's own check, which swapped in a broken replay.ts for a moment. The suite is 485 pass afterwards.
+  - Lead's recommendation: drop (c), with no redesign around the flag, and rerun (a) on Sonnet and Haiku plus (b) with neutral turns. About $3.60–4.80, so about $6.20 at most in total, under the $10 cap. The developer's call.
+- Developer: "Drop it, rerun rest".
+  - (c) is dropped entirely, with no redesign, and the turns become neutral one-word replies.
+  - The logbook is sized to about 100K tokens.
+  - The rerun goes between baseline passes, inside the $10 cap.
+  - Handoff: handoffs/P0-5-rerun.md.
+- P0-4c review: pass, with three lows. The eval agent is applying all three before the pass 1 rerun, because replay.ts is frozen once a pass starts:
+  1. the usage-limit stop gets a test;
+  2. the stop is checked again just before claude starts (matters only with `-j` above 1);
+  3. a connection error on stderr alone also stops the pass.
+  - Also confirmed: all 37 pass 1 errors match the new regex, and the Glob/Grep deny only tightens isolation.
+- The three P0-4c fixes are in. Lead check: 485 pass, tsc clean, and removing the stderr fix gives 1 fail. Committed as `bacf050`.
+- Baseline pass 1 restarted at 17:45 UTC: `--runs 1 -j 1 --max-cost-usd 110 --out evals/runs/baseline-v2-p1`, harness `bacf050`, same versions as before.
+  - Notes are in evals/runs/baseline-v2-notes.txt and snapshot 0 in baseline-v2-snap-0.txt.
+  - The API certificate check was OK before the start. baseline-p1 is kept as it is.
+- The P0-5 rerun build is done:
+  - switch-tests.ts +29 −90, test +26 −64;
+  - 16 pass, and each of 27 removed guards fails a test;
+  - the estimate is $2.59 ($4.41 worst case), with a cap of $8.63 left of the $10.
+  - The builder also fixed a test hazard. The refusal tests called `main()` without `--claude`, so a broken cap or repo guard could have started the real claude from `bun test`. They now pass a claude that can't run.
+  - In review: handoffs/P0-5-rerun-review.md.
+- P0-5 rerun review: pass, with one Low finding.
+  - The checks:
+    - (c) is gone, and a test rejects reasoning words in any prompt;
+    - 33 single-line mutations of the guards, with claude off PATH: all caught but G12 (env), which the driver re-applies anyway;
+    - the three earlier-blocked mutations are caught;
+    - a tripwire claude stayed silent, so no test can reach the real claude;
+    - the estimate checked by hand ($2.59, $4.41 worst case);
+    - privacy clean.
+  - The Low finding: a resumed turn that reports doubled cache reads (seen on the refused A2: 327K against A1's 164K, with cost matching one read) would pass every guard.
+  - Lead's decision: no new stop, because it could halt a correct run. The write-up compares each resumed turn's prompt tokens with the previous turn's and flags any above 1.5×. The uncached figure (prompt minus cache read) isn't affected when only cache reads double.
+  - P0-5 is ready for its live rerun after pass 1, with a cap of $8.63.
+- Baseline pass 1 rerun (evals/runs/baseline-v2-p1) ended at about 20:09 UTC, after starting at 17:45.
+  - All 65 rows ok; no `run_error`, `api_error` or `limit`.
+  - 50 of 65 passed their check (0.769), and 26 ended on a question.
+  - None ran on a model other than claude-opus-5-5, and no check was flaky.
+  - Cost $49.02, or $0.980 per completed task. The most expensive row cost $4.06.
+  - Wall time 143.6 minutes in total, with a median of 58 s per row.
+  - Snapshot 1 (baseline-v2-snap-1.txt) matches snapshot 0, and no worktrees were left.
+  - Passes 2 and 3 are each capped at 1.5 × $49.02 = $73.52.
+  - P0-5's live rerun goes first, in the gap.
+- P0-5 live rerun, 20:10–20:17 UTC: no stop fired. It cost $2.63, so both runs together cost $4.00 of the $10 cap.
+  - The lead rechecked the per-turn figures and the total against the run's rows.
+  - The Jarvis worktree is removed, and the 16 switch tests pass.
+  - (a): an uncached re-read is written to the one-hour cache, so it costs twice the input price. That is $8.00 per million tokens on Opus, $4.00 on Sonnet and $1.00 on Haiku. On a 117K prompt that is $0.93, $0.47 and $0.12.
+  - (b): the return to Opus 360 s after A2, with a Sonnet turn between, was warm. It read 99.8% from cache for $0.026. Staying on Opus cost about 1/30 of a switch.
+  - The 1.5× check flagged nothing: resumed turns ran 1.0005 to 1.0012 of the previous prompt.
+  - `/usage`: the 5-hour window went from 35% to 36%, and the week stayed at 22%.
+  - Open item: Claude Code prices Haiku 5.5 input at $0.50 per million, five times plan/08's "from $0.10". plan/08 and the estimate's Haiku price need updating before the Phase 3 router uses them.
+  - The write-up is evals/switch-tests.md, 146 lines.
+- P0-5 is committed, with the helper's message: the full suite has 485 passing tests, tsc is clean, and a scan found no local paths or secrets.
+- Baseline pass 2 starts right after that commit:
+  - `--runs 1 -j 1 --max-cost-usd 73.52 --out evals/runs/baseline-v2-p2`, on the same harness (`bacf050`);
+  - its start time and versions go in evals/runs/baseline-v2-notes.txt, and its snapshots in baseline-v2-p2-snap-0.txt and -snap-1.txt;
+  - these notes stay untouched until it ends.
+
 Developer's first held-out answers (9 December 2026): 7 blind random rows, kept word for word in the git-ignored evals/set/heldout-answers.md. Of those, "b098d8cb2" is read as 6b098d8cb2, the only match. Next: settle the open points with the developer, collect the remaining corrections, the dev-set rerun (about $0.05), then part B. built (gate.ts, classifier/ with rules.json; 109 tests). Review: needs changes (15 findings across P1-1 and P1-2); modifier and missing-fact names pinned in engine/types.ts. Round 2 fixed (129 tests). Re-review: needs changes (round 2 failed: 13 of 15 round-1 findings fixed, 2 answered; new N3 yes-reply after Claude's question gets classified, N4 done-check clause loses its action words; finding 14's bare `/` still open). Two failed rounds: the developer chose round 3 (5 December 2026). Round 3 (handoffs/P1-1-round3.md) fixed: 137 tests; yes-replies after Claude's question stay replies, done-check words (not clauses) are dropped, a bare `/` is a control message. Round-3 re-review (handoffs/P1-1-2-round3-review.md): pass. Committed. Follow-up for P1-5 (handoffs/P1-1-haiku-type.md): a Haiku-picked task type rebuilds the result with decided_by haiku; review passed; committed (`962d7f2`). A single trigger word no longer decides (confidence capped at 0.65), so all 12 real prompts now go to the Haiku fallback; tune the rules on a separate sample only if P1-7 shows a latency problem. Started before the Phase 0 gate at the developer's word ("do everything as planned parallely"); no live runs. On the 12 real prompts the rules decide 4 (2 wrong), 8 go to the Haiku fallback | | |
 | P1-2 Frameworks and rewriter | framework (Opus) | Phase 0 gate | built (8 templates, rewriter.ts; 32 tests). Review: needs changes; round 2 (handoffs/P1-2-round2.md) fixed: 64 tests, incl. a 25-row end-to-end table (real gate and classifier into the rewriter); whole-project tsc clean. Scout summary and pointers are screened on their own (checkOptions plus order verbs) instead of being left out of known. Lead: clear questions going light or as typed is intended (ADR-0008, P1-7 decides). Re-review: needs changes (round 2 failed: new N1 the pointer screen rejects ordinary paths such as deploy.sh and drops the brief and the answer; N2 mid-sentence orders pass the screen). Developer chose round 3, and for N2 "accept, fix the comment" (5 December 2026). Round 3 (handoffs/P1-2-round3.md) fixed: 67 tests; a failing pointer or scout summary is dropped on its own (listed in the brief's `dropped`), the brief and answers still go out; verbs inside file names no longer count. Lead: pointers skip the one-way and link checks (repo facts per plan/07), keep order, shell and injection. Round-3 re-review: needs changes (R3-1: with `:` no longer a boundary, an order right after a colon reaches the brief from a pointer or the scout summary, partly reopening round-1 finding 2). Third failed round: the developer chose "pointers = paths only" (5 December 2026). Round 4 (handoffs/P1-2-round4.md) fixed: 69 tests; a pointer must be a bare path (optionally :line), anything else is dropped as "not a path"; the scout summary treats ": " as a sentence break again. Round-4 re-review: pass (handoffs/P1-2-round4-review.md). Committed. Follow-up (handoffs/P1-2-followup.md) done and committed: pointers starting with / or ~ or holding a .. segment are dropped as "outside the repo"; at most five pointers of at most 200 characters (70 tests, full suite 317). Non-ASCII paths stay dropped (fails safe). Residual risk for the context manager: an order written as one path-shaped token passes the shape check; the pointer index must emit only paths that exist in git. Follow-up 2 (handoffs/P1-2-brief-cap.md, sent): the 4,000-character brief cap (plan/05, checklist 5.6) was enforced nowhere; drop the scout summary, then pointers from the last, each listed in `dropped`; if the developer's own words still exceed it, send them as typed with the answers. Built: MAX_BRIEF_CHARS 4000, drops listed with why `size: brief over 4,000 characters`, the `send` fallback carries the prompt and `<slot>: <answer>` lines (no `dropped` on `send`); 73 rewriter tests, 355 in all, tsc clean (lead reran). Review: pass (handoffs/P1-2-brief-cap-review.md; 120,000 fuzzed inputs, no brief over the cap, briefs under it byte for byte unchanged, every answer kept). Committed (`b15d92e`). Follow-up 3 (handoffs/P1-2-followup2.md, sent): a RISEN or Spec full rewrite can come back as a role-only brief after the drops (fall back to send instead); the guard's fallback drops the developer's answers while the size fallback keeps them (lead: keep them in both, one helper). Built: one `fallback()` for both, a role-only brief falls back to send; 75 rewriter tests, 367 in all, tsc clean (lead reran; the agent's single-file `git stash` left the shared tree intact). Review: pass (handoffs/P1-2-followup2-review.md; 40,000 fuzzed inputs changed only the two intended cases). Committed (`4d61321`). Lead: an answer that trips the guard (e.g. one holding `[REDACTED`) still goes out as typed, since it is the developer's own text and the pipeline's secret check still covers the sent text; a multi-line answer's later lines carry no slot prefix (low, accepted). Lead to do after the P1-5 re-review: the pipeline maps every rewriter `send` to "already clear"; map the size fallback to its own reason. Started before the Phase 0 gate at the developer's word; no live runs | | |
 | P1-3 Headless driver | driver (Opus) | Phase 0 gate | built (drivers/headless.ts, fake claude, 14 contract tests, installs Wingman's agents and skill without overwriting; smoke.ts not run). Review round 1: needs changes (7 findings: installer follows symlinked folders, Claude's child processes survive a timeout, smoke guard accepts a symlink to ~/jarvis, a malformed request throws, a result before a timeout is lost, two weak tests, a doc gap). Round 2 (handoffs/P1-3-round2.md) fixed: 19 tests; installer refuses any symlink on its path; runs get their own process group and are stopped as a group, also when wingman exits or gets a signal; smoke guard needs a linked worktree; malformed requests return a refusal; a result before a timeout is kept. Round-2 re-review (handoffs/P1-3-4-rereview.md): needs changes. All 7 round-1 findings fixed; new N1 Ctrl-\\ (SIGQUIT) kills wingman and leaves the run going (one-word fix), N2 nohup does not protect wingman (doc), N3 a run that hangs after its result holds the turn until the timeout, N4 the group is not stopped after a normal exit. None touch the smoke test's path. Second failed round: the developer chose round 3 (handoffs/P1-3-round3.md) and to run the smoke test now. Smoke test run 5 December 2026 on the round-2 driver (2 runs, $0.21, log evals/runs/p1-3-smoke.txt, git-ignored): plan sign-in (apiKeySource none); same session on both turns; turn 2 on Haiku accepted --effort low; Wingman's 4 agents loaded; Explore and Plan off; first event at 0.41 to 0.45 s, walls 9.1 s and 4.6 s; the prompt-enhancer plugin skips headless runs. modelUsage is cumulative on --resume, like total_cost_usd. A fresh session starts with about 60k tokens of the developer's global setup (hooks, plugins, agent list): turn 1 wrote 48k to cache on Sonnet ($0.20), the switch to Haiku wrote 58k. Round 3 built: SIGQUIT handled (exit 131); nohup documented; after the result the driver waits at most 10 s for exit, then stops the group; after every turn it stops what is left in the group, and smoke.ts reports leftovers; model_usage doc says cumulative. Lead reran: 22 tests pass, no fake-claude left, tsc clean, smoke.ts still refuses /tmp/not-a-worktree. Round-3 re-review (handoffs/P1-3-round3-review.md): pass; 320 tests across the suite. New low N5: a crash with no result is reported as a timeout when a child holds stdout open (nothing left running); sent as a follow-up (handoffs/P1-3-followup.md): built, 24 driver tests, also reports an exit that beat the timeout; review passed; committed (`377e447`). Residual risks: SIGTERM after the 10 s grace may land during SessionEnd hooks or the session save (smoke turns took 9.0 s and 4.6 s in all); a process Claude starts with setsid escapes the group stop; the leftover `ps` call has no time limit (only with onLeftovers). Consequence of the after-turn stop: a dev server Claude starts is stopped when its turn ends. Committed. Lead: stream-json stays, plan/09 updated. Lead: a refused request stays kind "process"; duration_ms is wall time; no install guard in the product, the live-test scripts check the worktree. Live smoke test (2 runs): developer's go given 5 December 2026, runs once the review passes | | |
