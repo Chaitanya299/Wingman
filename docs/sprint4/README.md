@@ -33,7 +33,7 @@ The root already holds the earlier work, and Stage B is built beside it. The ful
 | `reference/` | Research and sources (sections 2, 3 and 13) | Nobody by default. Background for people |
 | [`prompts.md`](prompts.md) | Index of the prompts: the roster, the phase order and the reading map | The lead |
 | `prompts/` | One prompt per agent | The lead, to create each subagent |
-| [`progress.md`](progress.md) | The task board: every task and its status | The lead; the reviewer for audits |
+| [`progress.md`](progress.md) | The task board: one row per task | The lead; the reviewer for audits |
 
 ## Files the build creates here
 
@@ -44,3 +44,5 @@ The lead and the docs checker add these as the build runs.
 | `handoffs/` | Lead | One file per task, the exact message each agent received |
 | `plan-checklist.md` | Lead | Every plan requirement and the task that covers it |
 | `verified-flags.md` | Docs checker | Claude Code flags, hook fields and file formats, checked against the official docs |
+| `known-issues.md` | Lead | Minor review findings, with the task id; nobody fixes them now |
+| `archive/` | Lead | The old progress.md, up to 14 December 2026; never edited |

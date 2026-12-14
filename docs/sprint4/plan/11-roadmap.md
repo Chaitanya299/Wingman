@@ -14,7 +14,7 @@ flowchart LR
 
 | Phase | What gets built | Gate to pass | Rough size |
 | --- | --- | --- | --- |
-| 0. Baseline | Evaluation set of real prompts with checks; replay harness; baseline numbers for success, corrections and cost | Baseline is repeatable across three runs | About 1 week |
+| 0. Baseline | Evaluation set of real prompts with checks; replay harness; baseline numbers for success, corrections and cost | Two baseline passes agree (changed from three runs on 14 December 2026) | About 1 week |
 | 1. Stage B wrapper | `wingman` loop over headless runs; gate, rule-based classifier, rewriter with eight frameworks; one fixed tier per task type; review and shadow modes; decision log with cost per turn | Inside latency and size budgets; rewritten beats plain on at least bug-fix and feature prompts | 1 to 2 weeks |
 | 2. Context manager | `wingman doctor` lint; session ledger; compaction hooks; test-output trimming; fresh-session handover | Sessions that compact keep their changed-file list and check commands; always-loaded context shrinks on Jarvis | About 2 weeks |
 | 3. Cost-aware router | Switch-cost model built from real cache data; boundary and stay-put rules; tier subagents; budget caps; effort tuning | Cost per completed task falls with no drop in verified success; predicted switch costs match measured ones | About 2 weeks |

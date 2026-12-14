@@ -22,7 +22,7 @@ The enhancer earns its place only if tasks succeed more often, with fewer correc
 
 Collect 60 to 100 real prompts from the developer's own history, spread across the 20 task types. Claude Code gathers them itself: it reads the developer's past session transcripts, pulls out the typed prompts, and drops short replies like "yes" or "continue". It removes anything that looks like a key or token and picks a balanced mix across task types. The developer then skims the list and fixes any wrong labels. Each prompt is stored with a repository snapshot and a check that decides pass or fail. Real prompts matter because Wingman's value depends on how the developer actually writes.
 
-The harness runs every prompt in three arms, each in its own git worktree: plain on the default model, rewritten, and rewritten with routing on. Each run uses headless mode with JSON output, so cost and result are captured automatically. Every configuration runs three times, because single runs of an agent vary.
+The harness runs every prompt in three arms, each in its own git worktree: plain on the default model, rewritten, and rewritten with routing on. Each run uses headless mode with JSON output, so cost and result are captured automatically. Every configuration runs three times, because single runs of an agent vary. The baseline is the exception: two passes that agree are enough for the Phase 0 gate (developer, 14 December 2026). Passes 1 and 2 agreed, with a success spread of 0.000 and a cost spread of about 4%, so pass 3 was skipped.
 
 ### Where the evaluation runs on this machine
 

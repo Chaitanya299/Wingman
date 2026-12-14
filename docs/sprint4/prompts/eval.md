@@ -47,7 +47,7 @@ Import the Python helpers from a small Python script in evals/, the way fair.py 
 3. For each prompt, write a pass or fail check: a test command, a script or an expected output. Drop prompts that cannot get a reliable check, and record why.
 4. Build evals/replay.ts. For each prompt: create a worktree at the recorded commit, run claude -p with JSON output, run the check, and record success, turns, total cost, cache read and write tokens, and wall time.
 5. Measure Stage B start-up time: from launching each run to its first JSON event. Record it with and without MCP servers connected.
-6. Run the full set three times and report the median and spread of each number.
+6. Run the full set twice and report the median and spread of each number. Two passes that agree are enough for the baseline.
 </steps>
 
 <order_and_dependencies>
@@ -63,7 +63,7 @@ Step 3 needs step 2. Step 4 can start alongside steps 2 and 3, using a few sampl
 <done_when>
 - evals/prompts.jsonl holds at least 60 labelled prompts, each with a check.
 - bun run evals/replay.ts runs end to end with no manual steps.
-- evals/baseline.md lists success rate, turns, cost per completed task and start-up time, and the baseline repeats across three runs.
+- evals/baseline.md lists success rate, turns, cost per completed task and start-up time, and two baseline passes agree.
 - git status shows no prompt text, transcript or run output as a file to commit.
 - Show the command output that proves each item.
 </done_when>

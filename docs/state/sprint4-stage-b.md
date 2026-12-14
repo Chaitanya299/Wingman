@@ -34,22 +34,25 @@ The step-by-step record, with every review round and the developer's words, is i
   - Step 6 part A (`d045c09`): 142 held-out rows, git-ignored (random 50, ask 30, high-risk 22, control 40), 28 of them blind. `--heldout` refuses until every row is confirmed.
   - A 21st task type, `progress`, for where the work stands (ADR-0011). It sits under question with `codebase_question`'s rules row and is never delegated to a subagent (ADR-0012) (`fd8f31f`).
 
-## In progress
-- The baseline (P0-4, 3 passes; approved by the developer on 13 December). The replay stops on an API connection error, like a usage limit (`bacf050`). Labels are left out of `prompts_hash` (`316e9e5`).
-  - Pass 1 is done: 50 of 65 passed (0.769), with all rows ok, $49.02 spent, and matching snapshots.
-  - Passes 2 and 3 are each capped at $73.52 (1.5 × pass 1). Then `--summarize` and the Phase 0 gate: success spread ≤ 0.10, and cost-per-completed spread ≤ 25% of the median.
-- P0-5 switch tests: the rebuilt (a) and (b) are reviewed. (c) is dropped (developer: "Drop it, rerun rest"). The live rerun runs between baseline passes, capped at $8.63, then the commit.
-- P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
-- Dev-set rerun with `progress` ($0.058): workflow right on 54 of 65, type 36 of 65, and the risk floor on 6 of 10 with 1 false positive. 0 of 189 calls timed out.
+## Done (14 December 2026)
+- P0-4 baseline: pass 1 50/65, $49.02; pass 2 50/65, $50.91. Success spread 0.000, cost-per-completed spread about 4%. Pass 3 is skipped (developer), and the Phase 0 gate is now two agreeing passes. `--summarize` over passes 1 and 2 has not been run.
+- P0-5 switch tests committed (`c9b7a52`); (c) dropped.
+- Sprint process changed (developer): one review round, with only serious findings fixed and minor ones in docs/sprint4/known-issues.md; questions asked in one batch; progress.md is one row per task, and the old one is in docs/sprint4/archive/.
 
-## Blocked
-- Classifier v2 step 6 part B and the held-out run wait for the developer's held-out labels; the developer will do them later. The baseline and P0-5 don't depend on them.
-- P1-7's rewrite arms wait for the developer:
-  - who answers Wingman's questions during the replay;
-  - the PROPOSED numbers in evals/CONTRACT.md;
-  - the cost approval.
-- Open with the developer: the PROPOSED diagnose tier.
-- The P1-6 live-check worktree of Jarvis was removed (developer, 13 December).
+## In progress
+- Next: P1-7, the replay through Wingman against the baseline. It waits for the developer's go and the questions below. Everything else waits until P1-7 is done.
+- P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
+
+## Paused
+- Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
+
+## Questions for the developer
+1. P1-7: who answers Wingman's questions during the replay? Blocks P1-7.
+2. P1-7: the PROPOSED numbers in evals/CONTRACT.md (the Phase 1 gate). Blocks P1-7.
+3. P1-7: the cost approval, and should each rewritten arm run twice, like the baseline, instead of three times? One pass of 65 rows cost about $50. Blocks P1-7.
+4. The PROPOSED diagnose tier in the router.
+5. The two folders that baseline pass 2 left in this repo's root, `.agents/` and `.opencode/` (16 orient files): delete them? Left alone until then.
+6. evals/CONTRACT.md still defines the Phase 0 gate over three passes: change it to two (doc only), and run `--summarize` over passes 1 and 2 (no cost)?
 
 ## Known issues
 - The driver stops everything left in a run's process group when the turn ends, so a dev server Claude starts in a turn does not outlive it. A process Claude starts with setsid escapes that stop.

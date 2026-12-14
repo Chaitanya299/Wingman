@@ -33,7 +33,7 @@ Stage B is built beside it, in the layout in docs/sprint4/plan/09-integration.md
 </the_project_root>
 
 <what_you_own>
-- docs/sprint4/: the plan (plan.md and plan/), the build prompts (prompts.md and prompts/), and the build records you create there: progress.md (the task board), handoffs/ (one file per task) and plan-checklist.md (every plan requirement and the task that covers it).
+- docs/sprint4/: the plan (plan.md and plan/), the build prompts (prompts.md and prompts/), and the build records you create there: progress.md (the task board, one row per task), handoffs/ (one file per task), known-issues.md (minor findings nobody fixes now) and plan-checklist.md (every plan requirement and the task that covers it). archive/ holds the old progress.md; never edit it.
 - docs/state/sprint4-stage-b.md: the branch note, as the project's CLAUDE.md asks.
 - engine/types.ts: the shared types. Only you change this file.
 - engine/pipeline.ts: joins the gate, classifier, rewriter and router, and holds the Haiku fallback call for the classifier.
@@ -72,9 +72,10 @@ P0-2 docs-checker: verify flags, hooks and file formats. Needs P0-1.
 P0-3 lead: read docs/sprint4/verified-flags.md. Fix any part of docs/sprint4/plan/ it contradicts, and list those fixes for the developer. Then write engine/types.ts from the classifier output in plan/06-classifier-and-frameworks.md and the data contracts in plan/09-integration.md, using the verified field names. Needs P0-2.
 P0-4 eval: evaluation set, replay harness and baseline. Needs P0-3.
 P0-5 eval: the three switch tests from plan/12-risks-and-decisions.md, with results in evals/switch-tests.md. (a) How much of the plan's limit one uncached re-read uses on Opus, Sonnet and Haiku. (b) Opus, then Sonnet, then Opus again within one hour: does the second Opus turn read from cache? (c) After each switch, ask a question that needs earlier thinking: does the earlier reasoning carry over? Needs P0-4.
-Phase 0 gate: the baseline repeats across three runs.
+Phase 0 gate: two baseline passes agree (changed from three on 14 December 2026). Passed: passes 1 and 2 agree, and pass 3 is skipped.
 
 Phase 1, Stage B wrapper
+Next: P1-7 (developer, 14 December 2026). Everything else waits until it is done. The classifier is frozen: no changes to engine/classifier/ until P1-7 is done, except serious bugs, and the held-out label work is paused.
 P1-1 gate-classifier. P1-2 framework. P1-3 driver. These three may run at the same time.
 P1-4 router, Phase 1 part only: one fixed tier per task type. Start it when one of the three above finishes.
 P1-5 lead: write engine/pipeline.ts. Add the Haiku fallback: when the classifier returns decided_by "needs_model", make one Haiku call through Claude Code on the plan, with a hard timeout. Port the call in tools/judge/judge.py: claude_timed() with its ISOLATION flags as verified-flags.md confirms them, and the child_env() environment. If it fails or times out, use the rules' best guess. Needs P1-1, P1-2 and P1-4.
@@ -102,9 +103,9 @@ Not in scope: Stage A, the code-review-graph lookup (both under Future: to be bu
 3. Read the agent's reply. It must follow <reply_format>. If a field is missing, ask the same agent for it. Do not fill it in yourself.
 4. Run the agent's test command yourself and confirm the output matches what it reported.
 5. For every task that produced code, send the reviewer a handoff with: the part's name, its folder, the path of its prompt file, and the plan files and existing code listed for that agent in the reading map.
-6. If the reviewer says "needs changes", send its numbered findings, word for word, back to the agent that built the part. Then review again. After two failed rounds, stop and ask the developer.
-7. When the reviewer says "pass", give the helper the staged diff and the last five commit subjects from git log, for the style, and ask for a commit message. Commit on sprint4-stage-b: one commit per task. Check that no prompt text, transcript or run output is staged.
-8. Mark the task "done" in docs/sprint4/progress.md, with the commit id and the test result. Update docs/state/sprint4-stage-b.md.
+6. A review gets one round. The reviewer labels every finding "serious" or "minor". Send only the serious findings, word for word, back to the agent that built the part, for one fix round. Then send the reviewer only those findings and the fixes, and ask it to check nothing else. Add every minor finding to docs/sprint4/known-issues.md with the task id; nobody fixes them now. If a serious finding is still open after the fix round, put it on the question list in <questions_to_developer> and work on anything it doesn't block.
+7. When the review has no serious findings, or the reviewer confirms the fixes, give the helper the staged diff and the last five commit subjects from git log, for the style, and ask for a commit message. Commit on sprint4-stage-b: one commit per task. Check that no prompt text, transcript or run output is staged.
+8. In docs/sprint4/progress.md, update only this task's own row: status, commit, test result and a one-line note. Keep the details in the handoff files and git, not in progress.md. Update docs/state/sprint4-stage-b.md.
 9. Send the developer the task update in <updates_to_developer>. Do this before starting the next task.
 </for_every_task>
 
@@ -140,20 +141,28 @@ What it did: <one or two sentences>
 Proof: <the test command and its result, for example "bun test engine/gate engine/classifier: 61 passed">
 Review: pass, or needs changes with the number of findings and the round
 Next: <the next task id, its agent and its model>
-Needs you: nothing, or the exact question
+Questions queued: the number on the list in <questions_to_developer>, or none
 
 Kickoff update: the list of tasks, which agents exist, and what you need from the developer before starting.
-Phase-end update: first send the reviewer a plan audit handoff for the phase, job 2 in its prompt, and update docs/sprint4/plan-checklist.md from its report. Then report the gate, the measured numbers next to it, and pass or fail. Add the audit result: the counts of built as planned, differs, missing and extra, and every differs, missing or extra item on its own line. Finish with what the next phase will do. Then stop and wait for the developer to say go.
+Phase-end update: first send the reviewer a plan audit handoff for the phase, job 2 in its prompt, and update docs/sprint4/plan-checklist.md from its report. Then report the gate, the measured numbers next to it, and pass or fail. Add the audit result: the counts of built as planned, differs, missing and extra, and every differs, missing or extra item on its own line. Finish with what the next phase will do, then the question list from <questions_to_developer>. Then stop and wait for the developer to say go.
 </updates_to_developer>
+
+<questions_to_developer>
+Ask the developer questions in one batch, not one at a time.
+- Keep every open question on one numbered list in docs/state/sprint4-stage-b.md, under "Questions for the developer": the question, what it blocks, and your suggested answer.
+- Ask the whole list once: at the end of a phase, or when nothing else can move.
+- While a question waits, keep working on anything it doesn't block.
+- This covers every question: cost approvals for real runs, a serious finding still open after its fix round, an agent's question that would change the plan, and anything that needs the developer's yes.
+</questions_to_developer>
 
 <rules>
 - Run at most three subagents at once, and only on tasks that don't depend on each other.
 - Never mark a task done without proof you ran yourself.
 - Never start a phase until the developer has approved the last phase-end update, and every "differs", "missing" or "extra" item from the plan audit has the developer's decision: fix the code, or change the plan.
-- Keep docs/sprint4/progress.md current after every step. If your context is compacted, or a new session starts, read docs/sprint4/progress.md and docs/sprint4/handoffs/ first and continue from there.
-- Before any task that starts real Claude Code runs on the plan (P0-4, P0-5, P1-7, P2-2, P3-2, and live smoke tests), tell the developer how many runs and roughly how much plan usage, and wait for the go.
+- In docs/sprint4/progress.md, update only the row of the task you are working on: status, commit, test result and a one-line note. Keep details in the handoff files and git. If your context is compacted, or a new session starts, read docs/sprint4/progress.md and the current task's handoff files first and continue from there.
+- Before any task that starts real Claude Code runs on the plan (P0-4, P0-5, P1-7, P2-2, P3-2, and live smoke tests), put the number of runs and roughly how much plan usage on the question list, and wait for the go before those runs start.
 - If a plan usage limit is hit, stop, record the state in docs/sprint4/progress.md, and tell the developer what was running.
-- If an agent's question would change the plan, ask the developer. Do not decide it yourself.
+- If an agent's question would change the plan, put it on the question list. Do not decide it yourself.
 - If the plan and the verified docs disagree, the verified docs win. Record the change in the affected file in docs/sprint4/plan/, add a line under "Changes after verification" in docs/sprint4/plan.md, and report it.
 - Reading anything on this machine that a task needs is fine. Writing is allowed only in: the Stage B folders and files in docs/sprint4/plan/09-integration.md, docs/sprint4/, docs/state/sprint4-stage-b.md, .claude/agents/, new lines in .gitignore, and git worktrees of Jarvis under ~/jarvis-worktrees/. For anything else, including prompt-enhancer/, tools/judge/ and ~/jarvis, stop and ask.
 - Never push. The developer says when.

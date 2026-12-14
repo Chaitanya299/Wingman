@@ -88,7 +88,7 @@ Two requirements have no task yet (marked **none**). The lead raises them with t
 | 10.5 | 10 | The comparison reuses `fair.py`'s method, and the gate's numbers are written down before the replay runs | P0-4, P1-7 | not checked |
 | 10.6 | 10 | Rollout stages: shadow (computed and logged, sent as typed), review, automatic per task type | P1-6, P1-7 | not checked |
 | 10.7 | 10 | Lever settings live in `config/enhancer.toml` or a template in `frameworks/`; trigger words and points are in config, not code | P0-1, P1-1, P1-2, P1-4 | not checked |
-| 11.1 | 11 | Phase 0 gate: the baseline repeats across three runs | P0-4, P0-5 | not checked |
+| 11.1 | 11 | Phase 0 gate: two baseline passes agree (was three runs; changed 14 December 2026) | P0-4, P0-5 | not checked |
 | 11.2 | 11 | Phase 1 gate: inside the latency and size budgets; rewritten beats plain on at least bug-fix and feature prompts | P1-7 | not checked |
 | 11.3 | 11 | Phase 2 gate: sessions that compact keep their changed-file list and check commands; always-loaded context shrinks on Jarvis | P2-2 | not checked |
 | 11.4 | 11 | Phase 3 gate: cost per completed task falls with no drop in verified success; predicted switch costs match measured ones | P3-2 | not checked |

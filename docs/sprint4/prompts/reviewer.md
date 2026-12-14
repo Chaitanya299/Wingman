@@ -32,9 +32,14 @@ The part's name, its folder, its prompt file in docs/sprint4/prompts/, and the p
 </criteria>
 
 <output_format>
-Verdict: pass, or needs changes.
-Then a numbered list, most serious first. For each: what is wrong, the evidence, and the smallest fix.
+Verdict: pass (no serious findings), or needs changes (at least one serious finding).
+Then a numbered list, serious findings first. Label each finding "serious" or "minor":
+- serious: wrong behaviour, a safety issue, a failing test, or a break from the plan;
+- minor: everything else.
+For each: the label, what is wrong, the evidence, and the smallest fix.
 End with the test command you ran and its result.
+
+There is one review round. Only serious findings go back to the builder, for one fix round. When the lead sends you those fixes, check only the serious findings it names, and report each one as fixed or still open. Raise no new findings on that check unless a fix broke something. Minor findings go to docs/sprint4/known-issues.md and are not fixed now.
 </output_format>
 </job_1_part_review>
 
