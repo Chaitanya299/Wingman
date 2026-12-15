@@ -11,7 +11,7 @@ One row per task. The lead updates only the row of the task it is working on. De
 | P0-3 Fix the plan; `engine/types.ts` | done | `7be7c16` | bun run test 4 pass; tsc clean | Plan fixes listed in `plan.md` |
 | P0-4 Eval set, replay harness, baseline | done | `bad8ac5` to `bacf050` | pass 1: 50/65, $49.02; pass 2: 50/65, $50.91 | Pass 3 skipped: passes 1 and 2 agree (success spread 0.000, cost spread about 4%); developer, 14 Dec |
 | P0-5 Switch tests | done | `c9b7a52` | 16 switch tests pass; 485 in all | (c) dropped; live runs $4.00 of $10 |
-| Phase 0 gate: two passes agree | passed | | success spread 0.000; cost-per-completed spread about 4% | `--summarize` over passes 1 and 2 not run yet |
+| Phase 0 gate: two passes agree | passed | | success spread 0.000; cost-per-completed spread about 4% | `--summarize` run 15 Dec: success 0.769 both passes, cost spread 3.8% |
 | P1-1 Gate and classifier | done | `1b48857`, `962d7f2` | 137 tests at round 3 | Frozen until P1-7 except serious bugs |
 | C2 Classifier v2 (ADR-0010 to 0012) | done; held-out part B paused | `dbc6940`, `df5cdb8`, `d045c09`, `fd8f31f` | workflow right 54/65 on the dev set | Frozen until P1-7; held-out labels paused |
 | P1-2 Frameworks and rewriter | done | `996dd5c` to `4d61321` | 75 rewriter tests | |
@@ -19,7 +19,7 @@ One row per task. The lead updates only the row of the task it is working on. De
 | P1-4 Router, Phase 1 part | done | `1b72e05` to `6ba85b8` | 62 tests | |
 | P1-5 Pipeline with Haiku fallback | done | `c33b7b0` to `4ec2ce7` | 19 tests | |
 | P1-6 Interface | done | `5bdf885` to `4f1afec`, `fab21fb` | live check $2.76, every mode works | |
-| P1-7 Replay through Wingman vs baseline | next | `21536af` (part A) | | Waits for the developer's go and the batched questions |
+| P1-7 Replay through Wingman vs baseline | next | `21536af` (part A) | | Questions answered 15 Dec; waits for the developer's written answers and go. Plain rerun with the answerer |
 | Phase 1 gate | not started | | | Inside budgets; rewritten beats plain on bug-fix and feature |
 | P2-1 Context manager | not started | | | |
 | P2-2 Replay and compare | not started | | | |

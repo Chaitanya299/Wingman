@@ -1,8 +1,8 @@
-# Phase 1 comparison contract (draft)
+# Phase 1 comparison contract
 
 Drafted on 7 December 2026, before any baseline or replay run. This is the pre-registration that plan/10 asks for ("the Phase 1 gate's exact numbers are written in `evals/` before the replay runs"), written the way `docs/sprint3/CONTRACT.md` was.
 
-**Status: DRAFT.** Every number marked **PROPOSED** is the developer's to set before the replay. Once they are set, the rule below is applied as written, and the result is reported whichever way it goes.
+**Status: approved for the Phase 1 gate.** On 15 December 2026 the developer approved every number marked **PROPOSED** in the sections above "Classifier (ADR-0010)", as written. The rule below is applied as written, and the result is reported whichever way it goes. The numbers in the Classifier section stay PROPOSED.
 
 This file is tracked and the repo is public, so it holds no prompt text: only counts, task types and row ids. The prompts are in `evals/prompts.jsonl`, and all run output is in `evals/runs/`. Both are git-ignored.
 
@@ -14,7 +14,7 @@ All arms use the same 65 prompts, the same repo commits and the same checks.
 | --- | --- | --- |
 | Plain (the baseline) | Nothing: each prompt is sent as typed | Yes |
 | Rewritten | The prompt goes through Wingman's gate, classifier and rewriter before it is sent | Yes |
-| Rewritten with routing | As rewritten, plus the router picks the model and effort | No. It is a separate arm, reported for information only, so that a result can tell whether the rewrite or the model switch helped. |
+| Rewritten with routing | As rewritten, plus the router picks the model and effort | No. It is a separate arm, reported for information only, so that a result can tell whether the rewrite or the model switch helped. It runs after the gate's two arms are compared (the developer, 15 December 2026). |
 
 **Plain** uses `claude-opus-5-5` at `xhigh`, with replay.ts's flags:
 
@@ -71,7 +71,7 @@ Conclusions cover only the 13 task types in the set. Eight types have no rows, a
 Each metric is reported per arm, per run, and paired per prompt. Every figure shows its denominator.
 
 - **Verified success.** A run succeeds when its check passes.
-  - A prompt's success is its passes divided by its valid runs (0 to 3).
+  - A prompt's success is its passes divided by its valid runs (0 to 2: each arm runs twice, like the baseline).
   - Each report shows how many prompts and how many valid runs each figure rests on.
 - **Cost per completed task.** Total cost divided by the number of runs that passed, per arm. In the rewritten arm this includes Wingman's own calls outside the main session (**PROPOSED**, above).
 - **Exclusions.** Each report lists them by row id and reason.
@@ -138,14 +138,20 @@ Until it does, Part A cannot be judged, and the gate cannot pass.
 
 **What the thresholds mean in practice.**
 
-- Sprint 3's contract worked out a 95% half-width of about ±0.14 on 20 cases of a 0-to-1 score, from sprint 2's spread (`docs/sprint3/CONTRACT.md`). A pass or fail success averaged over 3 runs spreads more, so on 21 prompts the range is likely wider.
-- After the baseline's third pass, the lead computes a lower bound for the half-width from the baseline's run-to-run spread and adds it here, before the replay. **PROPOSED.**
+- Sprint 3's contract worked out a 95% half-width of about ±0.14 on 20 cases of a 0-to-1 score, from sprint 2's spread (`docs/sprint3/CONTRACT.md`). A pass or fail success averaged over 2 runs spreads more, so on 21 prompts the range is likely wider.
+- From the baseline's two passes, the lead computes a lower bound for the half-width from the baseline's run-to-run spread and adds it here, before the replay. **PROPOSED.**
 - If that bound is above ±0.20, the developer decides whether to add prompts or runs before the replay.
 - Real effects smaller than the half-width will read as NOT PROVEN.
 
 ## Questions Wingman asks during a replay
 
-Open, for P1-7. Wingman's gate can ask the developer a question before rewriting, and in a replay nobody is there to answer. It is not decided who answers: nobody (send the prompt as typed), a fake developer answering from a hidden intent as sprint 3's `hooks/simuser.js` did, or something else. It is not designed here. The rewritten arm cannot run until it is decided.
+Decided by the developer on 15 December 2026: a fake developer replies with pre-written answers, the same in both arms.
+
+- The developer writes one short answer per prompt, once, mostly for the 21 bug_fix and feature rows. A prompt with no written answer gets no reply, in either arm.
+- The answers are stored with the prompts in the git-ignored evals/prompts.jsonl, inside the fields `prompts_hash` covers, so both arms must use the same ones. They never appear in tracked files.
+- The written answer is the reply to Wingman's gate when it asks before rewriting (rewritten arm), and to a main session that ends on a question (both arms), at most once at each of those two points.
+- The row's full check runs after the last turn, as for any row.
+- Answering a main session's question adds a turn, which changes how a run is executed. By the rule above, the plain arm is therefore rerun with the answerer, twice, before the arms are compared. The baseline had nobody answering: 26 and 23 of its 65 rows ended on a question.
 
 ## Known limits
 
@@ -173,15 +179,17 @@ The baseline runs this way, and the replay arms follow the same steps.
    - The run uses `-j 1`, so start-up times can be compared.
 3. Take another `--snapshot`. The lead compares it with step 1.
 4. The lead reports pass 1's real cost and time to the developer.
-   - Passes 2 and 3 run only after the developer's yes.
+   - Pass 2 runs only after the developer's yes.
    - Each pass uses `--runs 1` and its own `--out`.
    - Each pass's cap is recalculated from pass 1's real cost. **PROPOSED:** 1.5 × pass 1's real total.
-5. Take a `--snapshot` after the last pass. Then run `bun run evals/replay.ts --summarize evals/runs/<name>-p1 evals/runs/<name>-p2 evals/runs/<name>-p3 --out evals/runs/<name>`.
+5. Take a `--snapshot` after the last pass. Then run `bun run evals/replay.ts --summarize evals/runs/<name>-p1 evals/runs/<name>-p2 --out evals/runs/<name>`.
 
-**Phase 0 gate.** Plan/11 requires that the baseline be "repeatable across three runs". **PROPOSED** meaning:
+**Phase 0 gate.** Plan/11 requires that the baseline be repeatable. Two agreeing passes are enough (changed from three on 14 December 2026; approved 15 December 2026). **PROPOSED** meaning:
 
-- the success rate's spread over the three passes (max − min) is at most 0.10;
+- the success rate's spread over the two passes (max − min) is at most 0.10;
 - cost per completed task's spread is at most 25% of its median.
+
+Result, 15 December 2026 (`--summarize` over baseline-v2-p1 and -p2): success 0.769 in both passes (spread 0.000); cost per completed task $0.980 and $1.018 (spread 3.8% of the median). The Phase 0 gate passes.
 
 ## Stop conditions
 

@@ -35,24 +35,25 @@ The step-by-step record, with every review round and the developer's words, is i
   - A 21st task type, `progress`, for where the work stands (ADR-0011). It sits under question with `codebase_question`'s rules row and is never delegated to a subagent (ADR-0012) (`fd8f31f`).
 
 ## Done (14 December 2026)
-- P0-4 baseline: pass 1 50/65, $49.02; pass 2 50/65, $50.91. Success spread 0.000, cost-per-completed spread about 4%. Pass 3 is skipped (developer), and the Phase 0 gate is now two agreeing passes. `--summarize` over passes 1 and 2 has not been run.
+- P0-4 baseline: pass 1 50/65, $49.02; pass 2 50/65, $50.91. Success spread 0.000, cost-per-completed spread about 4%. Pass 3 is skipped (developer), and the Phase 0 gate is now two agreeing passes. `--summarize` over passes 1 and 2 (15 December): success 0.769 both passes, cost per completed task $0.980 and $1.018 (spread 3.8%); the Phase 0 gate passes. Output in evals/runs/baseline-v2/.
 - P0-5 switch tests committed (`c9b7a52`); (c) dropped.
 - Sprint process changed (developer): one review round, with only serious findings fixed and minor ones in docs/sprint4/known-issues.md; questions asked in one batch; progress.md is one row per task, and the old one is in docs/sprint4/archive/.
 
 ## In progress
-- Next: P1-7, the replay through Wingman against the baseline. It waits for the developer's go and the questions below. Everything else waits until P1-7 is done.
+- Next: P1-7, the replay through Wingman against the baseline. It waits for the developer's written answers and their go. The plain arm is rerun with the answerer, twice, as well as the rewritten arm. Everything else waits until P1-7 is done.
 - P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
 
 ## Paused
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-1. P1-7: who answers Wingman's questions during the replay? Blocks P1-7.
-2. P1-7: the PROPOSED numbers in evals/CONTRACT.md (the Phase 1 gate). Blocks P1-7.
-3. P1-7: the cost approval, and should each rewritten arm run twice, like the baseline, instead of three times? One pass of 65 rows cost about $50. Blocks P1-7.
-4. The PROPOSED diagnose tier in the router.
-5. The two folders that baseline pass 2 left in this repo's root, `.agents/` and `.opencode/` (16 orient files): delete them? Left alone until then.
-6. evals/CONTRACT.md still defines the Phase 0 gate over three passes: change it to two (doc only), and run `--summarize` over passes 1 and 2 (no cost)?
+None open. The six from 14 December were answered on 15 December 2026:
+1. Who answers Wingman's questions in the replay: a fake developer with pre-written answers, the same in both arms. The developer writes one short answer per prompt, mostly for the 21 bug_fix and feature rows. So the plain arm is rerun with the answerer (evals/CONTRACT.md).
+2. The Phase 1 gate numbers in evals/CONTRACT.md: approved as written.
+3. P1-7 cost: approved. Each arm runs twice. Rewritten with routing is run and compared after the gate's two arms.
+4. The diagnose workflow's default tier, Opus (config/enhancer.toml): approved.
+5. `.agents/` and `.opencode/`: leave them.
+6. evals/CONTRACT.md's Phase 0 gate: changed to two passes, and `--summarize` run (see Done).
 
 ## Known issues
 - The driver stops everything left in a run's process group when the turn ends, so a dev server Claude starts in a turn does not outlive it. A process Claude starts with setsid escapes that stop.
