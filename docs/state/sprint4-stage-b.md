@@ -40,14 +40,19 @@ The step-by-step record, with every review round and the developer's words, is i
 - Sprint process changed (developer): one review round, with only serious findings fixed and minor ones in docs/sprint4/known-issues.md; questions asked in one batch; progress.md is one row per task, and the old one is in docs/sprint4/archive/.
 
 ## In progress
-- Next: P1-7, the replay through Wingman against the baseline. It waits for the developer's written answers and their go. The plain arm is rerun with the answerer, twice, as well as the rewritten arm. Everything else waits until P1-7 is done.
+- Next: P1-7, the replay through Wingman against the baseline. The plain arm is rerun with the answerer, twice, as well as the rewritten arm.
+  - The developer's answers are written (16 December 2026): one per prompt, all 65, in the git-ignored `evals/runs/p1-7-answers.md`. Copy them into an `answer` field in `evals/prompts.jsonl` first (evals/CONTRACT.md); evals/runs/ holds run output and can be cleared.
+  - Still to build before any paid run: the rewritten arm in replay.ts; the reply turn (runs use `--no-session-persistence` today, so the change must be the same in both arms); the answer to Wingman's gate question; the comparison step (paired Δ and its 95% range); the half-width bound from the baseline's two passes.
+  - Four passes, about $50 each, under the approved $110 cap per pass. Each paid pass still needs the developer's yes, as in the run procedure. Everything else waits until P1-7 is done.
 - P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
 
 ## Paused
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-None open. The six from 14 December were answered on 15 December 2026:
+1. The `npm_*` leak (docs/sprint4/known-issues.md): fix it before the plain arm is rerun? Baseline pass 2 wrote `.agents/` and `.opencode/` into this repo through it, and the reruns would do the same.
+
+The six from 14 December were answered on 15 December 2026:
 1. Who answers Wingman's questions in the replay: a fake developer with pre-written answers, the same in both arms. The developer writes one short answer per prompt, mostly for the 21 bug_fix and feature rows. So the plain arm is rerun with the answerer (evals/CONTRACT.md).
 2. The Phase 1 gate numbers in evals/CONTRACT.md: approved as written.
 3. P1-7 cost: approved. Each arm runs twice. Rewritten with routing is run and compared after the gate's two arms.

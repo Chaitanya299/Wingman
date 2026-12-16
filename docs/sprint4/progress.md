@@ -19,7 +19,7 @@ One row per task. The lead updates only the row of the task it is working on. De
 | P1-4 Router, Phase 1 part | done | `1b72e05` to `6ba85b8` | 62 tests | |
 | P1-5 Pipeline with Haiku fallback | done | `c33b7b0` to `4ec2ce7` | 19 tests | |
 | P1-6 Interface | done | `5bdf885` to `4f1afec`, `fab21fb` | live check $2.76, every mode works | |
-| P1-7 Replay through Wingman vs baseline | next | `21536af` (part A) | | Questions answered 15 Dec; waits for the developer's written answers and go. Plain rerun with the answerer |
+| P1-7 Replay through Wingman vs baseline | next | `21536af` (part A) | | Questions answered 15 Dec; all 65 answers written 16 Dec (evals/runs/p1-7-answers.md). Plain rerun with the answerer |
 | Phase 1 gate | not started | | | Inside budgets; rewritten beats plain on bug-fix and feature |
 | P2-1 Context manager | not started | | | |
 | P2-2 Replay and compare | not started | | | |
