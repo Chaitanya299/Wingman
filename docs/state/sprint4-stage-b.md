@@ -58,6 +58,7 @@ The step-by-step record, with every review round and the developer's words, is i
     - 48/65 pass (baseline 50/65 in both passes), 0 not finished; $57.36 and 2 h 40 min; 22 rows ended on a question, 16 got the reply (6 asked again), the other 6 have no written answer;
     - the 16 replied rows cost 1.49× their baseline average ($21.70 against $14.53) and 12 pass (baseline 13 and 12); the other 49 cost 1.01× theirs;
     - repo snapshots identical apart from their timestamp line; no worktree left; every row on Claude Code 2.1.337 and claude-opus-5-5.
+  - Plain pass 2, first try, 16 December 2026 (`8144739`, cap $90; evals/runs/p17-plain-p2, git-ignored, not used): the plan's usage limit stopped it after 19 of 65 rows ($24.60). 18 finished and 5 pass; the same 18 passed 8 in pass 1, so they are the harder rows, and the 7 flips go both ways. Only the 19th row was cut short (a 429, status `limit`); no finished row has an error result. Repo snapshots identical; no worktree left. Pass 2 is rerun in full (developer, 17 December).
   - The smoke run's 3.3–3.9× for a replied row was its two rows only; pass 1 measured 1.49×. So a plain pass is about $55–65 and 2.5–3 hours, not the $84–112 estimated from the smoke run.
   - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
 - Next in P1-7: plain pass 2, then the rewritten arm twice (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
@@ -67,8 +68,9 @@ The step-by-step record, with every review round and the developer's words, is i
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-Open:
-1. **The go for plain pass 2.** 65 rows, cap $90 (1.5× pass 1, rounded up), expected $55–65 and 2.5–3 hours. Blocks: the rest of P1-7.
+Open: none.
+
+Answered by the developer on 16 and 17 December 2026: plain pass 2 is approved at a $90 cap (1.5× pass 1, rounded up), and after the usage limit stopped it, it is rerun in full once the limit resets.
 
 Answered by the developer on 16 December 2026: the cap for plain pass 1 is $150, and pass 1 is approved. Done the same day, $57.36.
 
