@@ -23,6 +23,7 @@ const PARENT_ENV = {
   ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'x', ANTHROPIC_PROFILE: 'x', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
   CLAUDE_CODE_SIMPLE: '1', CLAUDECODE: '1', CLAUDE_CODE_OAUTH_TOKEN: 'kept', EVAL_PROMPT_ENHANCER_MODE: 'rewrite',
   PWD: '/harness/dir', OLDPWD: '/harness/evals/cases', INIT_CWD: '/harness',
+  npm_config_local_prefix: '/harness', npm_package_json: '/harness/package.json', npm_command: 'run-script',   // set by `bun run`
 }
 const saved: Record<string, string | undefined> = {}
 
@@ -55,7 +56,7 @@ const promptsFile = (name: string, ps: EvalPrompt[]) => {
 }
 const logLines = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
 
-test('childEnv drops keys, CLAUDE* (but the OAuth token) and EVAL_*', () => {
+test('childEnv drops keys, CLAUDE* (but the OAuth token), EVAL_* and npm_*', () => {
   const e = childEnv({ ...PARENT_ENV, PATH: '/bin', HOME: '/h', FAKE_CLAUDE_X: '1' })
   expect(Object.keys(e).sort()).toEqual(['CLAUDE_CODE_OAUTH_TOKEN', 'FAKE_CLAUDE_X', 'HOME', 'INIT_CWD', 'OLDPWD', 'PATH', 'PWD'])
   const r = runEnv({ ...PARENT_ENV, PATH: '/bin', HOME: '/h' })   // the claude run also loses the harness's paths, gains three

@@ -164,7 +164,9 @@ export const TASK_TYPES = ['quick_edit', 'bug_fix', 'debug', 'performance', 'sec
 /** Ported from tools/judge/judge.py child_env(), widened by verified-flags row 11 and the lead (4 Dec 2026): no
  *  ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN or ANTHROPIC_PROFILE, no CLAUDE* variable except CLAUDE_CODE_OAUTH_TOKEN
  *  (so the plan sign-in is used, the plugin sees a headless run, and an inherited CLAUDE_CODE_SIMPLE=1 can't make it
- *  bare), and no EVAL_* (fair.py run_eval drops them: EVAL_PROMPT_ENHANCER_MODE would switch the plugin on). */
+ *  bare), no EVAL_* (fair.py run_eval drops them: EVAL_PROMPT_ENHANCER_MODE would switch the plugin on), and no npm_*
+ *  (`bun run` sets npm_config_local_prefix and npm_package_json to this repo; in baseline pass 2 a row's npm postinstall
+ *  read them and installed into this checkout, docs/sprint4/known-issues.md). */
 export function childEnv(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(env)) {
@@ -172,6 +174,7 @@ export function childEnv(env: Record<string, string | undefined>): Record<string
     if (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN' || k === 'ANTHROPIC_PROFILE') continue
     if (k.startsWith('CLAUDE') && k !== 'CLAUDE_CODE_OAUTH_TOKEN') continue
     if (k.startsWith('EVAL_')) continue
+    if (k.startsWith('npm_')) continue
     out[k] = v
   }
   return out
