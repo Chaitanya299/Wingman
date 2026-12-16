@@ -61,22 +61,10 @@ The step-by-step record, with every review round and the developer's words, is i
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-Open, to be asked in one batch when the P1-7 build is done, together with the first paid run's cost:
-1. **Which rewrite policy does the rewritten arm run under?**
-   - Every workflow in config/enhancer.toml is `pass` today, so the rewritten arm would only add Wingman's one question, answered, with the prompt as typed plus the answer. No framework brief would ever be sent.
-   - The gate's 21 rows sit in two workflows: bug_fix under diagnose and feature under change.
-   - Blocks: the rewritten passes, not the build.
-   - Suggested: `brief` for change and diagnose, `pass` for the rest, so the gate tests the rewrite on the rows it judges. The alternative is today's config (ask only).
-2. **Three answers end with an extra "UNKNOWN: …" sentence after the answer** (armor-1d3b19af27, orient-4fa493f219, armor-7cfe348160).
-   - Blocks: nothing; recopying is cheap.
-   - Suggested, and used for now: send the answer without that sentence.
-3. **Go for a smoke run** (paid):
-   - two rows, f96d5464fd and orient-c2bda2d52c, once in each arm;
-   - both ended on a question in both baseline passes and have a written answer;
-   - it checks live that Claude Code accepts the reply message on stdin, and whether `num_turns` is per turn;
-   - cap $5 per arm, $10 in all; expected about $1.20–2.40 (baseline $0.24 and $0.34 a row, plus the reply turns);
-   - the rewritten half runs on today's config, because it tests the mechanics, not the policy;
-   - blocks: the four full passes.
+None open. Answered by the developer on 16 December 2026 (P1-7 batch):
+1. The rewritten arm's policy: `brief` on change and diagnose, `pass` on the rest. It is a replay option, `--policy change=brief,diagnose=brief`. The shipped config stays all `pass` until the replay earns the briefs back (ADR-0010).
+2. The three answers ending in an "UNKNOWN: …" sentence are sent without that sentence.
+3. The smoke run is approved: 2 rows (f96d5464fd, orient-c2bda2d52c) once in each arm, at $5 cap per arm. Each full pass still needs the developer's yes.
 
 Settled 16 December 2026: the lead fixes the `npm_*` leak (docs/sprint4/known-issues.md) as the first step of P1-7, before the plain arm is rerun. Done in `f6a2e66`.
 

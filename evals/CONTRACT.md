@@ -34,9 +34,14 @@ Task stays allowed (the developer, 7 December 2026: "Keep Task").
 
 Only the text of the first message changes, so the rewrite is the only difference. The fake developer's reply turn (below) is the same in both arms. `replay.ts --arm rewritten` runs this arm; `--arm plain` is the default.
 
+**Rewritten policies.** The rewritten arm uses the `brief` policy on the change and diagnose workflows and `pass` on the rest (the developer, 16 December 2026). It is set with `--policy change=brief,diagnose=brief`, which overrides config/enhancer.toml's per-workflow policy for that run only. The shipped config stays all `pass`: ADR-0010 keeps the shipped default at `pass` until the replay earns the briefs back.
+
+- `--policy` takes `<workflow>=<policy>[,...]`. It refuses an unknown workflow, a policy other than pass, facts or brief, a workflow given twice, and the plain arm.
+- meta.json records the override as `policy` (`{}` when there is none). `config_hash` covers the effective config, the toml plus the override.
+
 - **Across arms**, these must match: model, effort, `claude_version`, the claude arguments, `jobs`, `prompts_hash` and `cases_hash` (all in each run folder's meta.json). `evals/compare.ts` refuses to compare arms that differ in any of them.
 - `harness_hash` is compared **within an arm** only, by `--summarize`, because P1-7 has to edit replay.ts to add its arm. compare.ts prints both arms' hashes.
-- Within an arm, `--summarize` also refuses passes of different arms (a run folder with no `arm` in meta.json predates the rewritten arm and counts as plain), and rewritten passes whose `config_hash` (config/enhancer.toml) differs.
+- Within an arm, `--summarize` also refuses passes of different arms (a run folder with no `arm` in meta.json predates the rewritten arm and counts as plain), and rewritten passes whose `config_hash` (config/enhancer.toml plus `--policy`) differs, so passes run with different policies never combine.
   - Across arms, the lead reads the replay.ts diff between the two harness hashes.
   - If the diff changes how a run is executed (the claude arguments, the row settings, the run environment, the checks or the budgets), the plain arm is rerun on the new harness before the arms are compared.
 - Wingman's own model calls outside the main session are added to the rewritten arm's cost: the classifier or rewriter Haiku call, and a pre-call scout if one is ever built. Otherwise a saving could hide the enhancer's own cost. **PROPOSED.**
@@ -189,7 +194,7 @@ The baseline runs this way, and the replay arms follow the same steps.
    - Each pass's cap is recalculated from pass 1's real cost. **PROPOSED:** 1.5 × pass 1's real total.
 5. Take a `--snapshot` after the last pass. Then run `bun run evals/replay.ts --summarize evals/runs/<name>-p1 evals/runs/<name>-p2 --out evals/runs/<name>`.
 
-The Phase 1 replay runs the plain arm twice and the rewritten arm twice (`--arm rewritten`) the same way. `bun run evals/replay.ts --estimate` gives each arm's expected cost per pass from the baseline's passes before the cap is set. Then `bun run evals/compare.ts --plain <p1> <p2> --rewritten <r1> <r2>` prints Part A, Part B's outcome and the gate. `bun run evals/compare.ts --noise <passA> <passB>` gives the half-width that run-to-run noise alone gives, from two passes of one arm.
+The Phase 1 replay runs the plain arm twice and the rewritten arm twice (`--arm rewritten --policy change=brief,diagnose=brief`) the same way. `bun run evals/replay.ts --estimate` gives each arm's expected cost per pass from the baseline's passes before the cap is set. Then `bun run evals/compare.ts --plain <p1> <p2> --rewritten <r1> <r2>` prints Part A, Part B's outcome and the gate. `bun run evals/compare.ts --noise <passA> <passB>` gives the half-width that run-to-run noise alone gives, from two passes of one arm.
 
 **Phase 0 gate.** Plan/11 requires that the baseline be repeatable. Two agreeing passes are enough (changed from three on 14 December 2026; approved 15 December 2026). **PROPOSED** meaning:
 

@@ -1,5 +1,6 @@
 // Replay the evaluation set: one headless claude run per prompt, each in its own git worktree.
 //   bun run evals/replay.ts --max-cost-usd 40 [--runs 3] [--ids a,b] [-j 1] [--arm plain|rewritten]
+//                           [--policy change=brief,diagnose=brief]   rewritten only: per-workflow policy over config/
 //   bun run evals/replay.ts --check-baseline   each check must fail at its commit, fail on wrong.txt, pass on the reference
 //   bun run evals/replay.ts --estimate [pass folders]   expected cost per pass for each arm, from the baseline's passes
 // Arms (evals/CONTRACT.md, P1-7): plain sends the prompt as typed; rewritten sends what Wingman's prepare() makes of it
@@ -38,15 +39,15 @@
 // Each replay records the Claude Code version (`<claude> --version`, run once at the start) in meta.json and summary.md,
 // each row the version its init event reports, and meta.json hashes of the prompt file, the cases tree and the harness.
 // --summarize refuses folders that differ in any of SAME_FIELDS or in arm (a folder with no arm is plain: it predates
-// the rewritten arm), rewritten folders that differ in config_hash, the same pass twice, and a pass with a row on
-// another version; such a pass is rerun whole. Across arms, evals/compare.ts compares.
+// the rewritten arm), rewritten folders that differ in config_hash (the toml plus --policy), the same pass twice, and
+// a pass with a row on another version; such a pass is rerun whole. Across arms, evals/compare.ts compares.
 // Known limit: run()'s timeout (the 30 s one on --version included) cannot end a grandchild in its own process group
 // that keeps stdout open; the harness then waits for it.
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Subprocess } from 'bun'
-import type { ClaudeJsonResult, DecisionLogEvent, ModelUsage, TaskType } from '../engine/types.ts'
+import type { ClaudeJsonResult, DecisionLogEvent, ModelUsage, Policy, TaskType } from '../engine/types.ts'
 import { CONFIG_PATH, loadConfig, newSession, prepare, type Config, type HaikuOptions, type Ready } from '../engine/pipeline.ts'
 
 const HOME = homedir()
@@ -453,6 +454,24 @@ export interface ReplayOptions {
   /** Default plain. rewritten needs `config` (loadConfig()); its classifier call runs `claude` too. */
   arm?: Arm; config?: Config
 }
+
+/** --policy <workflow>=<policy>[,...]: the rewritten arm's per-workflow policies, over config/enhancer.toml's, which
+ *  stays all "pass" (ADR-0010). Returned in the config's workflow order, so the same override always hashes the same. */
+export function parsePolicy(arg: string | undefined, config: Config): Partial<Record<string, Policy>> {
+  const workflows = Object.keys(config.classifier.workflows)
+  const over: Record<string, Policy> = {}
+  for (const kv of arg ? arg.split(',') : []) {
+    const [w = '', p, ...extra] = kv.split('=')
+    if (!workflows.includes(w)) throw new Error(`--policy: ${w || kv} is not a workflow; use ${workflows.join(', ')}`)
+    if (extra.length || !['pass', 'facts', 'brief'].includes(p ?? '')) throw new Error(`--policy: ${kv}: the policy is pass, facts or brief`)
+    if (w in over) throw new Error(`--policy: ${w} is given twice`)
+    over[w] = p as Policy
+  }
+  return Object.fromEntries(workflows.filter((w) => w in over).map((w) => [w, over[w]!]))
+}
+/** The config with the override's policies in place; everything else as loaded. */
+export const withPolicy = (c: Config, over: Partial<Record<string, Policy>>): Config => ({ ...c, classifier: { ...c.classifier,
+  workflows: Object.fromEntries(Object.entries(c.classifier.workflows).map(([w, wc]) => [w, { ...wc, policy: over[w] ?? wc.policy }])) as Config['classifier']['workflows'] } })
 
 /** One stream-json user message (--input-format stream-json), shaped as the Agent SDK sends one. */
 export const userMessage = (text: string) =>
@@ -1036,19 +1055,25 @@ export async function main(argv: string[]) {
   const jobs = Number(arg(argv, '-j', '1'))
   const arm = arg(argv, '--arm', 'plain') as Arm
   if (arm !== 'plain' && arm !== 'rewritten') { console.error(`--arm is plain or rewritten, not ${arm}`); return 2 }
+  const policyArg = arg(argv, '--policy')
+  if (policyArg !== undefined && arm !== 'rewritten') { console.error('--policy is for --arm rewritten only'); return 2 }
   const claude_version = await claudeVersion(claude)
   if (!claude_version) {
     console.error(`\`${claude.join(' ')} --version\` failed, so the runs would fail too; nothing was started`)
     return 2
   }
-  const config = arm === 'rewritten' ? await loadConfig() : undefined
+  const loaded = await loadConfig()
+  let policy: Partial<Record<string, Policy>>
+  try { policy = parsePolicy(policyArg, loaded) } catch (e) { console.error((e as Error).message); return 2 }
+  const config = arm === 'rewritten' ? withPolicy(loaded, policy) : undefined
   const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp(), arm, config }
   mkdirSync(out, { recursive: true })
   writeFileSync(join(out, 'meta.json'), JSON.stringify({ arm, prompts: prompts.length, runs, jobs, claude, claude_version, model: MODEL,
     effort: EFFORT, args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString(),
     prompts_hash: promptsHash(promptsPath), cases_hash: treeHash(cases), harness_hash: harnessHash(),
-    config_hash: hash(readFileSync(CONFIG_PATH)) }, null, 2))
-  console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs, ${arm} arm -> ${out}`)
+    policy, config_hash: hash(`${readFileSync(CONFIG_PATH, 'utf8')}\0${JSON.stringify(policy)}`) }, null, 2))   // the effective config
+  console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs, ${arm} arm` +
+    (Object.keys(policy).length ? ` (policy ${JSON.stringify(policy)})` : '') + ` -> ${out}`)
   const rows = await replay(prompts, o)
   if (live.stopping) await live.stopped   // a signal: its worktrees are gone before they are counted
   const md = `${versionLine(claude_version)}\n${versionCheckLine(rows, claude_version)}\n\n${summaryMarkdown(rows)}` +

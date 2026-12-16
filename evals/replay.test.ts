@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { loadConfig } from '../engine/pipeline.ts'
 import { addWorktree, asks, checkBaseline, childEnv, claudeArgs, DISALLOWED_TOOLS, leftoverWorktrees, loadPrompts, mainModels,
   newStamp, promptsHash, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, summarizeDirs, treeHash, versionCheckLine, worktreePath, main, parseStream, perRun, replay, runCheck,
-  summaryMarkdown, usageTotals, estimate, CLASSIFIER_USD_PER_CALL, type EvalPrompt, type RunRow } from './replay.ts'
+  summaryMarkdown, usageTotals, estimate, CLASSIFIER_USD_PER_CALL, parsePolicy, type EvalPrompt, type RunRow } from './replay.ts'
 import { promptsFrom, scrub, stillSecret } from './extract.ts'
 
 const FAKE = [process.execPath, join(import.meta.dir, 'fake-claude.ts')]
@@ -666,6 +666,71 @@ test('rewritten arm: Wingman asks, the written answer goes under its slot; with 
   expect(recs.map((r) => r.sent_chars)).toEqual([`task g: make the change\nsymptom: ${ANSWER}`.length, 'task s: make the change'.length])
   expect(readFileSync(join(out, 'decisions.jsonl'), 'utf8')).not.toContain('make the change')   // no text in the records
   expect(perRun(rows)[0]!.cost_total_usd).toBeCloseTo(2 * (0.0425 + 0.0004), 10)   // Wingman's own call is counted
+  expect(worktreeCount()).toBe(0)
+})
+
+test('--policy: the override reaches prepare(), a change row goes as a brief, a question row as typed; meta.json records it', async () => {
+  const run = async (name: string, reading: string) => {
+    const log = join(tmp, `fake-${name}.log`), out = join(tmp, name)
+    expect(await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_READING: reading }, () =>
+      main([...mainArgs(name, out, [name]), '--arm', 'rewritten', '--policy', 'diagnose=brief,change=brief']))).toBe(0)
+    const rec = JSON.parse(readFileSync(join(out, 'decisions.jsonl'), 'utf8'))
+    return { sent: logLines(log)[0].prompt as string, rec, meta: JSON.parse(readFileSync(join(out, 'meta.json'), 'utf8')) }
+  }
+  const change = await run('pol-change', READING())
+  expect(change.meta.policy).toEqual({ change: 'brief', diagnose: 'brief' })   // in the config's workflow order
+  expect(change.rec.reason).toBe('brief')
+  expect(change.sent).not.toBe('task pol-change: make the change')
+  expect(change.sent).toContain('task pol-change: make the change')   // the developer's words travel whole
+  expect(change.rec.sent_chars).toBe(change.sent.length)
+  const question = await run('pol-question', READING({ workflow: 'question' }))
+  expect(question.rec.reason).toBe('as typed')
+  expect(question.sent).toBe('task pol-question: make the change')
+  // the shipped config is untouched: without --policy, a change row goes as typed
+  const plainLog = join(tmp, 'fake-pol-none.log')
+  expect(await withFake({ FAKE_CLAUDE_LOG: plainLog, FAKE_CLAUDE_READING: READING() }, () =>
+    main([...mainArgs('pol-none', join(tmp, 'pol-none'), ['pol-none']), '--arm', 'rewritten']))).toBe(0)
+  expect(conversation(plainLog, 'pol-none')).toEqual([[1, 'task pol-none: make the change']])
+  expect(JSON.parse(readFileSync(join(tmp, 'pol-none', 'meta.json'), 'utf8')).policy).toEqual({})
+  expect(worktreeCount()).toBe(0)
+})
+
+test('--policy refuses an unknown workflow, a policy other than pass, facts or brief, a repeat, and the plain arm', async () => {
+  const config = await loadConfig()
+  expect(parsePolicy(undefined, config)).toEqual({})
+  expect(parsePolicy('write=facts,change=pass', config)).toEqual({ change: 'pass', write: 'facts' })
+  for (const [bad, msg] of [['build=brief', 'build is not a workflow'], ['=brief', 'is not a workflow'], ['change=rewrite', 'the policy is pass, facts or brief'],
+    ['change', 'the policy is pass, facts or brief'], ['change=brief=x', 'the policy is pass, facts or brief'], ['change=brief,change=pass', 'change is given twice']]) {
+    expect(() => parsePolicy(bad, config)).toThrow(msg)
+  }
+  const log = join(tmp, 'fake-pol-bad.log')
+  const said: string[] = []
+  const err = console.error
+  console.error = (...m: unknown[]) => { said.push(m.join(' ')) }
+  try {
+    await withFake({ FAKE_CLAUDE_LOG: log }, async () => {
+      expect(await main([...mainArgs('pol-bad1', join(tmp, 'pol-bad1'), ['x']), '--arm', 'rewritten', '--policy', 'build=brief'])).toBe(2)
+      expect(await main([...mainArgs('pol-bad2', join(tmp, 'pol-bad2'), ['x']), '--arm', 'rewritten', '--policy', 'change=rewrite'])).toBe(2)
+      expect(await main([...mainArgs('pol-bad3', join(tmp, 'pol-bad3'), ['x']), '--policy', 'change=brief'])).toBe(2)   // plain by default
+      expect(await main([...mainArgs('pol-bad4', join(tmp, 'pol-bad4'), ['x']), '--arm', 'plain', '--policy', 'change=brief'])).toBe(2)
+    })
+  } finally { console.error = err }
+  expect(said.filter((m) => m === '--policy is for --arm rewritten only').length).toBe(2)
+  expect(logLines(log).length).toBe(0)   // nothing started
+  for (const d of ['pol-bad1', 'pol-bad2', 'pol-bad3', 'pol-bad4']) expect(existsSync(join(tmp, d, 'meta.json'))).toBe(false)
+})
+
+test('--summarize refuses rewritten passes with different policies; the same policy in another order combines', async () => {
+  const pass = async (name: string, policy: string) => {
+    expect(await main([...mainArgs(name, join(tmp, name), ['x']), '--arm', 'rewritten', '--policy', policy])).toBe(0)
+    return join(tmp, name)
+  }
+  const a = await pass('pol-a', 'change=brief,diagnose=brief')
+  const b = await pass('pol-b', 'change=brief')
+  const c = await pass('pol-c', 'diagnose=brief,change=brief')
+  expect(() => summarizeDirs([a, b])).toThrow('config_hash differs')
+  expect(await main(['--summarize', a, b])).toBe(2)
+  expect(summarizeDirs([a, c])).toContain('rewritten arm')
   expect(worktreeCount()).toBe(0)
 })
 
