@@ -50,7 +50,7 @@ The step-by-step record, with every review round and the developer's words, is i
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-1. The `npm_*` leak (docs/sprint4/known-issues.md): fix it before the plain arm is rerun? Baseline pass 2 wrote `.agents/` and `.opencode/` into this repo through it, and the reruns would do the same.
+None open. On 16 December 2026 the developer decided that the lead fixes the `npm_*` leak (docs/sprint4/known-issues.md) as the first step of P1-7, before the plain arm is rerun.
 
 The six from 14 December were answered on 15 December 2026:
 1. Who answers Wingman's questions in the replay: a fake developer with pre-written answers, the same in both arms. The developer writes one short answer per prompt, mostly for the 21 bug_fix and feature rows. So the plain arm is rerun with the answerer (evals/CONTRACT.md).
