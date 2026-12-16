@@ -19,7 +19,7 @@ One row per task. The lead updates only the row of the task it is working on. De
 | P1-4 Router, Phase 1 part | done | `1b72e05` to `6ba85b8` | 62 tests | |
 | P1-5 Pipeline with Haiku fallback | done | `c33b7b0` to `4ec2ce7` | 19 tests | |
 | P1-6 Interface | done | `5bdf885` to `4f1afec`, `fab21fb` | live check $2.76, every mode works | |
-| P1-7 Replay through Wingman vs baseline | in progress: build done and reviewed; smoke run approved, full passes wait for the developer | `21536af` (part A), `f6a2e66` (npm leak), `5559817` (build), `--policy`: see git log | 506 pass, tsc clean; review 1 serious (fixed, confirmed), 9 minor (known-issues) | Rewritten arm, fake developer with written answers, reply turn on stdin, compare.ts; noise bound ±0.173 on the 21 |
+| P1-7 Replay through Wingman vs baseline | in progress: build done and reviewed; smoke run done ($4.14, all ok); full passes wait for the developer (cap) | `21536af` (part A), `f6a2e66` (npm leak), `5559817` (build), `7ac1417` (--policy) | 506 pass, tsc clean; review 1 serious (fixed, confirmed), 9 minor (known-issues) | Rewritten arm, fake developer with written answers, reply turn on stdin, compare.ts; noise bound ±0.173 on the 21 |
 | Phase 1 gate | not started | | | Inside budgets; rewritten beats plain on bug-fix and feature |
 | P2-1 Context manager | not started | | | |
 | P2-2 Replay and compare | not started | | | |

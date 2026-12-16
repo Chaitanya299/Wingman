@@ -49,7 +49,14 @@ The step-by-step record, with every review round and the developer's words, is i
     - `--arm rewritten` sends prepare()'s text with plain's model, effort and flags;
     - evals/compare.ts scores Part A, Δ and the outcome.
   - The review had 1 serious finding, fixed and confirmed: a reply turn with no result was judged by turn 1. Its 9 minor findings are in known-issues.md. 503 tests pass and tsc is clean.
-  - Expected cost per pass: $50–68 in either arm, so $200–272 for the four passes.
+  - Smoke run, 16 December 2026 (`7ac1417`; 2 rows once in each arm; evals/runs/p17-smoke-*, git-ignored):
+    - all 4 rows `ok` and passing; plain $2.11, rewritten $2.03 (Wingman's classifier $0.001 of it); repo snapshots identical apart from their timestamp line; no worktree left;
+    - the reply on stdin works live, `num_turns` is per turn (the code's sum is right), and `total_cost_usd` is a running total (the code's last-result cost is right);
+    - rewritten: the bug_fix row was sent as a brief (820 characters) and did the work without asking; the planning row went as typed, asked, and got the reply;
+    - plain orient-c2bda2d52c had a third result from a background task after the reply turn (known-issues, P1-7 finding 10); the check and the cost are unaffected.
+  - The reply turns cost far more than `--estimate` assumed: the two plain rows cost 3.3× and 3.9× their baseline, because after the answer Claude does the work.
+    - Revised from the baseline passes with that ratio: $84–112 and 3.9–5.7 hours per pass (16 to 20 rows get a reply), about $350–420 and 16–22 hours for the four passes.
+    - A $110 cap per pass is too tight: the harness reserves $5 a row, so near the cap the last rows start with a smaller budget.
   - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
 - Next: P1-7, the replay through Wingman against the baseline. The plain arm is rerun with the answerer, twice, as well as the rewritten arm.
   - The developer's answers are written (16 December 2026): one per prompt, all 65, in the git-ignored `evals/runs/p1-7-answers.md`. Copy them into an `answer` field in `evals/prompts.jsonl` first (evals/CONTRACT.md); evals/runs/ holds run output and can be cleared.
@@ -61,10 +68,13 @@ The step-by-step record, with every review round and the developer's words, is i
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-None open. Answered by the developer on 16 December 2026 (P1-7 batch):
+Open:
+1. **The cap per pass, and the go for plain pass 1.** 65 rows, expected $84–112 and 4–6 hours. Suggested cap: $150. Blocks: all four full passes.
+
+Answered by the developer on 16 December 2026 (P1-7 batch):
 1. The rewritten arm's policy: `brief` on change and diagnose, `pass` on the rest. It is a replay option, `--policy change=brief,diagnose=brief`. The shipped config stays all `pass` until the replay earns the briefs back (ADR-0010).
 2. The three answers ending in an "UNKNOWN: …" sentence are sent without that sentence.
-3. The smoke run is approved: 2 rows (f96d5464fd, orient-c2bda2d52c) once in each arm, at $5 cap per arm. Each full pass still needs the developer's yes.
+3. The smoke run is approved: 2 rows (f96d5464fd, orient-c2bda2d52c) once in each arm, at $5 cap per arm. Each full pass still needs the developer's yes. Done the same day, $4.14 in all.
 
 Settled 16 December 2026: the lead fixes the `npm_*` leak (docs/sprint4/known-issues.md) as the first step of P1-7, before the plain arm is rerun. Done in `f6a2e66`.
 
