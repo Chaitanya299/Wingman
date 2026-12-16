@@ -32,15 +32,16 @@ Task stays allowed (the developer, 7 December 2026: "Keep Task").
 - the Claude Code version (`claude_version` in each run folder's meta.json; 2.1.332 on 7 December 2026);
 - the claude arguments recorded in meta.json.
 
-Only the text sent on stdin changes, so the rewrite is the only difference.
+Only the text of the first message changes, so the rewrite is the only difference. The fake developer's reply turn (below) is the same in both arms. `replay.ts --arm rewritten` runs this arm; `--arm plain` is the default.
 
-- **Across arms**, these must match: model, effort, `claude_version`, the claude arguments, `jobs`, `prompts_hash` and `cases_hash` (all in each run folder's meta.json). The Phase 1 replay (P1-7) refuses to compare arms that differ in any of them.
-- `harness_hash` is compared **within an arm** only, by `--summarize`, because P1-7 has to edit replay.ts to add its arm.
+- **Across arms**, these must match: model, effort, `claude_version`, the claude arguments, `jobs`, `prompts_hash` and `cases_hash` (all in each run folder's meta.json). `evals/compare.ts` refuses to compare arms that differ in any of them.
+- `harness_hash` is compared **within an arm** only, by `--summarize`, because P1-7 has to edit replay.ts to add its arm. compare.ts prints both arms' hashes.
+- Within an arm, `--summarize` also refuses passes of different arms (a run folder with no `arm` in meta.json predates the rewritten arm and counts as plain), and rewritten passes whose `config_hash` (config/enhancer.toml) differs.
   - Across arms, the lead reads the replay.ts diff between the two harness hashes.
   - If the diff changes how a run is executed (the claude arguments, the row settings, the run environment, the checks or the budgets), the plain arm is rerun on the new harness before the arms are compared.
 - Wingman's own model calls outside the main session are added to the rewritten arm's cost: the classifier or rewriter Haiku call, and a pre-call scout if one is ever built. Otherwise a saving could hide the enhancer's own cost. **PROPOSED.**
   - Subagents inside the main session, such as the plan's scout subagent, are already in each run's `total_cost_usd`, so they are not added again.
-  - The decision log does not keep the Haiku call's cost yet. Recording it is a P1-7 prerequisite (Part A, below).
+  - Each rewritten row records the classifier call's cost as `wingman_cost_usd`, apart from `total_cost_usd`. replay.ts's summary and compare.ts add it to the rewritten arm's cost.
 - Prompts that the gate passes through as typed stay in the rewritten arm. They are counted and reported.
 
 ## The set, and what a conclusion can cover
@@ -78,10 +79,10 @@ Each metric is reported per arm, per run, and paired per prompt. Every figure sh
   - Rows that did not run: status `budget`, `limit`, `setup_error` or `interrupted`.
   - Flaky checks: a check whose result flips and stays flaky after re-runs.
   - A row whose main session ran on another model (`off_model`): its whole pass is rerun. Single rows are never replaced, because `--summarize` combines only passes with the same row ids. **PROPOSED.**
-- **Paired per-prompt results.** One line per prompt id with plain's mean, rewritten's mean and the difference. It is written to the git-ignored run output; only ids and numbers appear in tracked reports. These results, Δ and its range are computed by P1-7's comparison step, which is not built yet. replay.ts reports per run only.
-- **Also reported, not in the gate:** turns, start-up time, wall time, cache read and write tokens, and rows that ended on a question (`asked`).
+- **Paired per-prompt results.** One line per prompt id with plain's mean, rewritten's mean and the difference. compare.ts writes them to `paired.tsv` in its git-ignored output folder; only ids and numbers appear in tracked reports. compare.ts also computes Δ and its range. replay.ts reports per run only.
+- **Also reported, not in the gate:** turns, start-up time, wall time, cache read and write tokens, rows whose first turn ended on a question (`asked`), and the fake developer's replies (`replied_gate`, `replied_main`, `asked_again`).
 - **Correction turns are not measured by the replay.**
-  - The replay sends one prompt per headless run, with no follow-up prompt, so it has nothing to count corrections in.
+  - The replay sends the prompt and at most one written reply per run, never a correction, so it has nothing to count corrections in.
   - They are deferred to live use. Wingman's decision log counts the follow-up prompts that fix or redirect, and plan/10's rollout already requires "Live correction turns do not rise" before a task type goes automatic.
   - The Phase 1 result makes no claim about correction turns. **PROPOSED.**
 
@@ -97,13 +98,7 @@ The targets are plan/05's, measured from the decision log over every rewritten-a
 - classifier or rewrite call: at most 5% of classified prompts hit the hard timeout, `HAIKU_TIMEOUT_MS` (6 s since step 5b) (**PROPOSED**). A 95th-percentile line could not fail, because the call is cut off at that limit. Errors and rule fallbacks are counted and reported;
 - brief size: median at or under 1,200 characters, and no brief over 4,000.
 
-**P1-7 prerequisites.** Today's decision log cannot give these figures:
-
-- It keeps one `enhancer_latency_ms` for the whole of `prepare()`, so gate-and-rules time cannot be split from the Haiku call.
-- It does not record whether the Haiku call timed out or failed, or what it cost.
-- It gives brief size only through `rewritten_text`, which is empty with `--no-text`.
-
-Before the replay, the log must record:
+**P1-7 prerequisites.** Before P1-7 the decision log kept one `enhancer_latency_ms` for the whole of `prepare()`, did not record the Haiku call's outcome or cost, and gave brief size only through `rewritten_text`, which is empty with `--no-text`. The log must record:
 
 - the Haiku call's time;
 - its outcome: ok, timeout or error;
@@ -111,7 +106,7 @@ Before the replay, the log must record:
 - the sent text's length, even with `--no-text`;
 - gate-and-rules time on its own.
 
-Until it does, Part A cannot be judged, and the gate cannot pass.
+The rewritten arm now writes one record per run to `decisions.jsonl` in its run folder, with the decision log's `rules_ms`, `classifier_call` (time, outcome, cost), `sent_chars`, `reason`, `pass_through` and `asked_question`. Its text fields are always null. compare.ts reads Part A from these records.
 
 ### Part B: success
 
@@ -119,7 +114,7 @@ Until it does, Part A cannot be judged, and the gate cannot pass.
 
 - For each prompt, take rewritten's mean success over its valid runs, minus plain's.
 - Δ is the mean of those differences over prompts, with a paired-t 95% range.
-- P1-7's comparison step computes these from both arms' runs.jsonl. It is not built yet.
+- `evals/compare.ts` computes these from both arms' runs.jsonl.
   - Types come from the current evals/prompts.jsonl, joined by id; runs.jsonl's `task_type` is not used for grouping. Labels are left out of `prompts_hash`, so a relabel between arms leaves the hashes equal.
   - A run input never lives inside a row's `v2` object, which `prompts_hash` leaves out. If a run ever reads a `v2` field, such as `previous_excerpt` as the classifier's context, that field moves out of `v2` first.
 - A prompt needs at least 2 valid runs in each arm, or it is excluded and listed. **PROPOSED.**
@@ -140,6 +135,13 @@ Until it does, Part A cannot be judged, and the gate cannot pass.
 
 - Sprint 3's contract worked out a 95% half-width of about ±0.14 on 20 cases of a 0-to-1 score, from sprint 2's spread (`docs/sprint3/CONTRACT.md`). A pass or fail success averaged over 2 runs spreads more, so on 21 prompts the range is likely wider.
 - From the baseline's two passes, the lead computes a lower bound for the half-width from the baseline's run-to-run spread and adds it here, before the replay. **PROPOSED.**
+  - **Result, 16 December 2026** (`bun run evals/compare.ts --noise evals/runs/baseline-v2-p1 evals/runs/baseline-v2-p2`).
+    - The formula is t(0.975, n−1) × sd(pass 2 − pass 1) / √2 / √n. The √2 is there because each arm averages 2 runs.
+    - Over the 21 bug_fix and feature prompts: n 21, sd 0.539, 6 of 21 flipped between passes, so at least **±0.173**.
+    - Over all 65 prompts: n 65, sd 0.433, 12 of 65 flipped, so at least **±0.076**.
+    - It is a lower bound: a rewrite whose effect varies by prompt widens the range further.
+  - Both are under ±0.20, so no prompts or runs are added first.
+  - With the whole range required above 0, BEATS on the 21 needs a Δ of about +0.17 or more in practice, not just +0.10.
 - If that bound is above ±0.20, the developer decides whether to add prompts or runs before the replay.
 - Real effects smaller than the half-width will read as NOT PROVEN.
 
@@ -151,6 +153,9 @@ Decided by the developer on 15 December 2026: a fake developer replies with pre-
 - The answers are stored with the prompts in the git-ignored evals/prompts.jsonl, inside the fields `prompts_hash` covers, so both arms must use the same ones. They never appear in tracked files.
 - The written answer is the reply to Wingman's gate when it asks before rewriting (rewritten arm), and to a main session that ends on a question (both arms), at most once at each of those two points.
 - The row's full check runs after the last turn, as for any row.
+- How the reply is sent: as a second user message on the same `claude -p` process (`--input-format stream-json`), so `--no-session-persistence` stays and nothing is saved outside the worktree and the run folder. The row's `--max-budget-usd` covers both turns. The 20-minute timeout is per turn: its clock restarts when the reply is sent. The row's cost is the last result's `total_cost_usd`, which in streaming input mode is the running total for the whole call, so the conversation is counted once.
+- "Ends on a question" is `asks()` on the first turn's answer, the test behind the baseline's `asked`. A reply turn that ends on a question gets no reply; it is counted as `asked_again`.
+- Wingman's own question (rewritten arm) gets the answer under the question's slot. A row with no answer takes the wingman command's skip path: an empty answer per question. The router's model, effort and confirmation are not used, so the rewrite stays the only difference.
 - Answering a main session's question adds a turn, which changes how a run is executed. By the rule above, the plain arm is therefore rerun with the answerer, twice, before the arms are compared. The baseline had nobody answering: 26 and 23 of its 65 rows ended on a question.
 
 ## Known limits
@@ -183,6 +188,8 @@ The baseline runs this way, and the replay arms follow the same steps.
    - Each pass uses `--runs 1` and its own `--out`.
    - Each pass's cap is recalculated from pass 1's real cost. **PROPOSED:** 1.5 × pass 1's real total.
 5. Take a `--snapshot` after the last pass. Then run `bun run evals/replay.ts --summarize evals/runs/<name>-p1 evals/runs/<name>-p2 --out evals/runs/<name>`.
+
+The Phase 1 replay runs the plain arm twice and the rewritten arm twice (`--arm rewritten`) the same way. `bun run evals/replay.ts --estimate` gives each arm's expected cost per pass from the baseline's passes before the cap is set. Then `bun run evals/compare.ts --plain <p1> <p2> --rewritten <r1> <r2>` prints Part A, Part B's outcome and the gate. `bun run evals/compare.ts --noise <passA> <passB>` gives the half-width that run-to-run noise alone gives, from two passes of one arm.
 
 **Phase 0 gate.** Plan/11 requires that the baseline be repeatable. Two agreeing passes are enough (changed from three on 14 December 2026; approved 15 December 2026). **PROPOSED** meaning:
 

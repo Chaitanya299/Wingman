@@ -40,6 +40,17 @@ The step-by-step record, with every review round and the developer's words, is i
 - Sprint process changed (developer): one review round, with only serious findings fixed and minor ones in docs/sprint4/known-issues.md; questions asked in one batch; progress.md is one row per task, and the old one is in docs/sprint4/archive/.
 
 ## In progress
+- P1-7 (16 December 2026):
+  - Step 1 is done: the `npm_*` leak is fixed (`f6a2e66`). childEnv() drops `npm_*`, so neither the run nor the check gets them.
+  - The build is done and reviewed (handoffs/P1-7.md, P1-7-review.md):
+    - 40 rows have a written answer, 25 have none, and 19 of the 21 bug_fix and feature rows have one;
+    - the fake developer replies with that answer only, at most once at each point;
+    - the reply turn is a second user message on the same process (`--input-format stream-json`), the same in both arms;
+    - `--arm rewritten` sends prepare()'s text with plain's model, effort and flags;
+    - evals/compare.ts scores Part A, Δ and the outcome.
+  - The review had 1 serious finding, fixed and confirmed: a reply turn with no result was judged by turn 1. Its 9 minor findings are in known-issues.md. 503 tests pass and tsc is clean.
+  - Expected cost per pass: $50–68 in either arm, so $200–272 for the four passes.
+  - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
 - Next: P1-7, the replay through Wingman against the baseline. The plain arm is rerun with the answerer, twice, as well as the rewritten arm.
   - The developer's answers are written (16 December 2026): one per prompt, all 65, in the git-ignored `evals/runs/p1-7-answers.md`. Copy them into an `answer` field in `evals/prompts.jsonl` first (evals/CONTRACT.md); evals/runs/ holds run output and can be cleared.
   - Still to build before any paid run: the rewritten arm in replay.ts; the reply turn (runs use `--no-session-persistence` today, so the change must be the same in both arms); the answer to Wingman's gate question; the comparison step (paired Δ and its 95% range); the half-width bound from the baseline's two passes.
@@ -50,7 +61,24 @@ The step-by-step record, with every review round and the developer's words, is i
 - Classifier frozen until P1-7 is done, except serious bugs. Classifier v2 step 6 part B (held-out labels and run) is paused.
 
 ## Questions for the developer
-None open. On 16 December 2026 the developer decided that the lead fixes the `npm_*` leak (docs/sprint4/known-issues.md) as the first step of P1-7, before the plain arm is rerun.
+Open, to be asked in one batch when the P1-7 build is done, together with the first paid run's cost:
+1. **Which rewrite policy does the rewritten arm run under?**
+   - Every workflow in config/enhancer.toml is `pass` today, so the rewritten arm would only add Wingman's one question, answered, with the prompt as typed plus the answer. No framework brief would ever be sent.
+   - The gate's 21 rows sit in two workflows: bug_fix under diagnose and feature under change.
+   - Blocks: the rewritten passes, not the build.
+   - Suggested: `brief` for change and diagnose, `pass` for the rest, so the gate tests the rewrite on the rows it judges. The alternative is today's config (ask only).
+2. **Three answers end with an extra "UNKNOWN: …" sentence after the answer** (armor-1d3b19af27, orient-4fa493f219, armor-7cfe348160).
+   - Blocks: nothing; recopying is cheap.
+   - Suggested, and used for now: send the answer without that sentence.
+3. **Go for a smoke run** (paid):
+   - two rows, f96d5464fd and orient-c2bda2d52c, once in each arm;
+   - both ended on a question in both baseline passes and have a written answer;
+   - it checks live that Claude Code accepts the reply message on stdin, and whether `num_turns` is per turn;
+   - cap $5 per arm, $10 in all; expected about $1.20–2.40 (baseline $0.24 and $0.34 a row, plus the reply turns);
+   - the rewritten half runs on today's config, because it tests the mechanics, not the policy;
+   - blocks: the four full passes.
+
+Settled 16 December 2026: the lead fixes the `npm_*` leak (docs/sprint4/known-issues.md) as the first step of P1-7, before the plain arm is rerun. Done in `f6a2e66`.
 
 The six from 14 December were answered on 15 December 2026:
 1. Who answers Wingman's questions in the replay: a fake developer with pre-written answers, the same in both arms. The developer writes one short answer per prompt, mostly for the 21 bug_fix and feature rows. So the plain arm is rerun with the answerer (evals/CONTRACT.md).

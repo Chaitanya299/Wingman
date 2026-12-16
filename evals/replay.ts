@@ -1,6 +1,11 @@
-// Replay the evaluation set as typed: one headless claude run per prompt, each in its own git worktree.
-//   bun run evals/replay.ts --max-cost-usd 40 [--runs 3] [--ids a,b] [-j 1]
+// Replay the evaluation set: one headless claude run per prompt, each in its own git worktree.
+//   bun run evals/replay.ts --max-cost-usd 40 [--runs 3] [--ids a,b] [-j 1] [--arm plain|rewritten]
 //   bun run evals/replay.ts --check-baseline   each check must fail at its commit, fail on wrong.txt, pass on the reference
+//   bun run evals/replay.ts --estimate [pass folders]   expected cost per pass for each arm, from the baseline's passes
+// Arms (evals/CONTRACT.md, P1-7): plain sends the prompt as typed; rewritten sends what Wingman's prepare() makes of it
+// (gate, classifier, rewriter), with everything else identical. In both, a fake developer sends the row's written
+// `answer`, word for word, at most once when the main session's first turn ends on a question (asks()), as a second
+// user message on the same process; the rewritten arm also sends it, at most once, to Wingman's own question.
 // Options: --prompts evals/prompts.jsonl  --cases evals/cases  --out evals/runs/<stamp>
 //          --worktrees <dir>  (default: ~/jarvis-worktrees for ~/jarvis, ~/wingman-worktrees for every other repo)
 //          --claude "<command>"  (default: claude; tests use "bun evals/fake-claude.ts")
@@ -32,15 +37,17 @@
 //   bun run evals/replay.ts --summarize <dir> [<dir> ...] [--out <dir>]   one summary over staged passes (evals/CONTRACT.md)
 // Each replay records the Claude Code version (`<claude> --version`, run once at the start) in meta.json and summary.md,
 // each row the version its init event reports, and meta.json hashes of the prompt file, the cases tree and the harness.
-// --summarize refuses folders that differ in any of SAME_FIELDS, the same pass twice, and a pass with a row on another
-// version; such a pass is rerun whole.
+// --summarize refuses folders that differ in any of SAME_FIELDS or in arm (a folder with no arm is plain: it predates
+// the rewritten arm), rewritten folders that differ in config_hash, the same pass twice, and a pass with a row on
+// another version; such a pass is rerun whole. Across arms, evals/compare.ts compares.
 // Known limit: run()'s timeout (the 30 s one on --version included) cannot end a grandchild in its own process group
 // that keeps stdout open; the harness then waits for it.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { Subprocess } from 'bun'
-import type { ClaudeJsonResult, ModelUsage, TaskType } from '../engine/types.ts'
+import type { ClaudeJsonResult, DecisionLogEvent, ModelUsage, TaskType } from '../engine/types.ts'
+import { CONFIG_PATH, loadConfig, newSession, prepare, type Config, type HaikuOptions, type Ready } from '../engine/pipeline.ts'
 
 const HOME = homedir()
 export const JARVIS = join(HOME, 'jarvis')
@@ -90,6 +97,12 @@ export function claudeArgs(o: { allowedTools?: string[]; budgetUsd?: number; ext
   const tools = o.allowedTools ?? JARVIS_ALLOWED_TOOLS
   return [
     '-p',                                              // prompt comes on stdin, as tools/judge/judge.py sends it
+    // Each stdin line is a user message, so the fake developer's reply is a second message on the same process, with
+    // the same flags in both arms. Docs (agent-sdk/cost-tracking, "Track costs in streaming input mode"): "one query()
+    // call carries multiple user turns and each turn emits its own result message"; total_cost_usd and modelUsage
+    // "carry the running total for the whole call so far". headless, "Background tasks at exit": the run ends once
+    // Claude finishes its turn "and stdin has closed".
+    '--input-format', 'stream-json',
     '--output-format', 'stream-json', '--verbose',     // stream: first event gives start-up time; last is the json result
     '--model', MODEL, '--effort', EFFORT,
     '--permission-mode', PERMISSION_MODE,              // never bypassPermissions; never --bare (plan sign-in, hooks, CLAUDE.md)
@@ -100,7 +113,7 @@ export function claudeArgs(o: { allowedTools?: string[]; budgetUsd?: number; ext
     // (claude-flow and voicemode would fetch @latest packages at every start).
     '--strict-mcp-config',
     // Nothing saved under ~/.claude/projects (the developer, 5 Dec 2026, "Don't save them"; verified-flags row 9).
-    // Each run is one turn, so nothing needs --resume.
+    // A reply turn is a second message on the same process, so nothing needs --resume.
     '--no-session-persistence',
     // Only the repo's tracked .claude/settings.json (the developer, 5 Dec 2026, "Project settings only"). `claude --help`
     // 2.1.332: "Comma-separated list of setting sources to load (user, project, local)."
@@ -190,6 +203,8 @@ export interface EvalPrompt {
   setup?: string             // run once in a fresh worktree before claude, same env (e.g. cp -Rc "$REPO/node_modules" .)
   allowed_tools?: string[]   // Bash patterns this repo's tests need; default JARVIS_ALLOWED_TOOLS
   note?: string
+  /** The developer's written reply (P1-7), sent word for word by the fake developer. No field: no reply, in either arm. */
+  answer?: string
 }
 
 export function loadPrompts(path: string): EvalPrompt[] {
@@ -202,6 +217,7 @@ export function loadPrompts(path: string): EvalPrompt[] {
     if (!/^[\w-]+$/.test(r.id)) throw new Error(`prompt ${r.id}: id must match [A-Za-z0-9_-]+ (it names files and worktrees)`)
     if (!(TASK_TYPES as readonly string[]).includes(r.task_type)) throw new Error(`prompt ${r.id}: unknown task_type ${r.task_type}`)
     if (r.setup !== undefined && typeof r.setup !== 'string') throw new Error(`prompt ${r.id}: setup must be a string`)
+    if (r.answer !== undefined && (typeof r.answer !== 'string' || !r.answer.trim())) throw new Error(`prompt ${r.id}: answer must be a non-empty string`)
     if (r.allowed_tools !== undefined && (!Array.isArray(r.allowed_tools) ||
       r.allowed_tools.some((t) => typeof t !== 'string' || t.includes(',') || /\bclaude\b/i.test(t)))) {
       throw new Error(`prompt ${r.id}: allowed_tools must be strings with no comma and no claude command`)
@@ -380,7 +396,16 @@ export interface RunRow {
   /** The Claude Code version the run's init event reports (null when it has none, e.g. a run that never started). */
   claude_code_version: string | null
   startup_ms: number | null; wall_ms: number; duration_api_ms: number | null
-  subtype: string | null; permission_denials: number; asked: boolean; session_id: string | null
+  subtype: string | null; permission_denials: number; session_id: string | null
+  /** The first turn ended on a question (asks()): the baseline's `asked`, so the counts compare. */
+  asked: boolean
+  /** The fake developer's replies: to Wingman's question before the rewrite (rewritten arm only), and to a first turn
+   *  that ended on a question (both arms). */
+  replied_gate: boolean; replied_main: boolean
+  /** The reply turn ended on a question too. It gets no reply. */
+  asked_again: boolean
+  /** Wingman's own model calls outside the main session (the classifier's Haiku call), USD. 0 in the plain arm. */
+  wingman_cost_usd: number
   error?: string
 }
 
@@ -420,15 +445,53 @@ export function asks(text: string): boolean {
   return /\?(?=\s|$|[*_)"'\]])/.test(t)
 }
 
+export type Arm = 'plain' | 'rewritten'
 export interface ReplayOptions {
   out: string; cases: string; claude: string[]; runs: number; jobs: number; maxCostUsd: number
   worktrees?: string; timeoutMs?: number; stamp?: string; log?: (s: string) => void
   killAfterMs?: number   // after a timeout's SIGTERM, SIGKILL this much later (default 10 s; tests shorten it)
+  /** Default plain. rewritten needs `config` (loadConfig()); its classifier call runs `claude` too. */
+  arm?: Arm; config?: Config
 }
+
+/** One stream-json user message (--input-format stream-json), shaped as the Agent SDK sends one. */
+export const userMessage = (text: string) =>
+  JSON.stringify({ type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, session_id: 'default' }) + '\n'
+
+/** The rewritten arm's text for one row, prepared as the wingman command prepares a first turn (engine/ui/session.ts
+ *  runOnce): prepare() with the real classifier, then for its one question the row's written answer under each
+ *  question's slot, or runOnce's skip path (an empty answer per slot) when the row has none. The router's model,
+ *  effort and confirm are not used: everything but the text stays plain's. */
+export async function rewriteRow(p: EvalPrompt, config: Config, haiku: HaikuOptions): Promise<{ ready: Ready; replied: boolean }> {
+  const state = newSession()
+  let r = await prepare(p.text, state, { config, haiku })
+  let replied = false
+  if (r.kind === 'ask') {
+    replied = p.answer !== undefined && r.questions.length > 0
+    const answers = Object.fromEntries(r.questions.map((q) => [q.slot, p.answer ?? '']))
+    r = await prepare(p.text, state, { config, answers, classified: r.classified, call: r.call, rules_ms: r.rules_ms })
+  }
+  if (r.kind === 'ask') throw new Error('prepare() asked again after its question was answered')
+  return { ready: r, replied }
+}
+
+/** A rewritten row's decision-log record, with the fields Part A needs (evals/CONTRACT.md). Text fields are always
+ *  null, as with --no-text; `added` holds tags only. `side`: the router picked a side route for a second job, which the
+ *  wingman command would merge into a "Do the ... part yourself" line (mergeJobs); the replay sends Ready.text as it is.
+ *  compare.ts lists rows with either. */
+export type DecisionRecord = { id: string; run: number; added: string[]; side: boolean } & Pick<DecisionLogEvent, 'rules_ms' | 'classifier_call' |
+  'sent_chars' | 'chars_added' | 'enhancer_latency_ms' | 'reason' | 'pass_through' | 'asked_question' | 'prompt_text' | 'rewritten_text'>
+export const decisionRecord = (id: string, run: number, r: Ready): DecisionRecord => ({
+  id, run, rules_ms: r.rules_ms, classifier_call: r.call, sent_chars: r.text.length,
+  chars_added: Math.max(0, r.text.length - r.prompt.length), enhancer_latency_ms: r.latency_ms, reason: r.reason,
+  pass_through: r.pass_through, asked_question: r.asked, added: r.added.map((a) => a.tag), side: Boolean(r.decision?.side),
+  prompt_text: null, rewritten_text: null,
+})
 
 /** Every prompt x runs. Rows are written to <out>/runs.jsonl as they finish. */
 export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<RunRow[]> {
   const log = o.log ?? ((s: string) => console.log(s))
+  if (o.arm === 'rewritten' && !o.config) throw new Error('the rewritten arm needs the config (loadConfig())')
   mkdirSync(o.out, { recursive: true })
   const state = { spent: 0, stop: null as 'limit' | 'api_error' | null }
   const stamp = o.stamp ?? newStamp()
@@ -439,7 +502,7 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
     const base: RunRow = { id: p.id, run: n, task_type: p.task_type, status: 'ok', success: false, check_flaky: false,
       check_runs: 0, budget_usd: 0, strict_mcp: true, num_turns: null, total_cost_usd: 0, cache_read_tokens: 0, cache_write_tokens: 0,
       input_tokens: 0, output_tokens: 0, models: [], other_models: [], off_model: false, claude_code_version: null, startup_ms: null, wall_ms: 0, duration_api_ms: null, subtype: null,
-      permission_denials: 0, asked: false, session_id: null }
+      permission_denials: 0, asked: false, session_id: null, replied_gate: false, replied_main: false, asked_again: false, wingman_cost_usd: 0 }
     if (live.stopping) return { ...base, status: 'interrupted' }
     if (state.stop) return { ...base, status: state.stop }
     // The run may spend up to its --max-budget-usd, so that whole amount is reserved, never more than the cap left.
@@ -460,34 +523,76 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
         return { ...base, status: 'setup_error', error: String(e).slice(0, 300) }
       }
       const rs = await rowSettings(p.repo, p.commit, wt)
+      let text = p.text
+      if (o.arm === 'rewritten') {
+        let w: Awaited<ReturnType<typeof rewriteRow>>
+        try {
+          w = await rewriteRow(p, o.config!, { claude: o.claude, env: childEnv(process.env) })
+        } catch (e) {   // the wingman command sends nothing either (runOnce: "could not be prepared"): a failed run
+          state.spent -= budget
+          return { ...base, budget_usd: 0, status: 'run_error', error: `wingman: ${String(e).slice(0, 280)}` }
+        }
+        text = w.ready.text
+        base.replied_gate = w.replied
+        base.wingman_cost_usd = w.ready.call?.cost_usd ?? 0
+        state.spent += base.wingman_cost_usd
+        appendFileSync(join(o.out, 'decisions.jsonl'), JSON.stringify(decisionRecord(p.id, n, w.ready)) + '\n')
+      }
       if (live.stopping) throw new Error('stopping')
       if (state.stop) { state.spent -= budget; return { ...base, budget_usd: 0, status: state.stop } }   // set by another job (-j > 1) meanwhile
       const t0 = performance.now()
       let first: number | null = null
       const proc = Bun.spawn([...o.claude, ...claudeArgs({ allowedTools: p.allowed_tools, budgetUsd: budget, extraDeny: rs.deny, settings: rs.settings })], {
-        cwd: wt, env: runEnv(process.env), detached: true, stdin: new Blob([p.text]), stdout: 'pipe', stderr: 'pipe',
+        cwd: wt, env: runEnv(process.env), detached: true, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
       })
       track(proc)
-      const sampler = setInterval(() => noteGroups(proc).catch(() => {}), SAMPLE_MS)
+      // The conversation: the text, then at most one reply. stdin closes after the last turn, so claude exits.
+      let closed = false
+      const close = () => { if (!closed) { closed = true; try { proc.stdin.end() } catch { /* already gone */ } } }
+      const say = (t: string) => { try { proc.stdin.write(userMessage(t)); proc.stdin.flush() } catch { close() } }
       let timedOut = false
       let killTimer: ReturnType<typeof setTimeout> | undefined
-      const timer = setTimeout(() => {
+      /** The timeout is per turn: each turn gets the whole RUN_TIMEOUT_MS from the moment its message is sent. */
+      const startClock = () => setTimeout(() => {
         timedOut = true
         signalTree(proc, 'SIGTERM').catch(() => {})
         killTimer = setTimeout(() => signalTree(proc, 'SIGKILL').catch(() => {}), o.killAfterMs ?? 10_000)
       }, o.timeoutMs ?? RUN_TIMEOUT_MS)
+      let timer = startClock()
+      let results = 0
+      /** The fake developer, at the end of each turn: the row's answer, word for word, once, to a first turn that ended
+       *  on a question; nothing to a second question, nor when the row has no answer. */
+      const turnEnded = (e: { is_error?: boolean; result?: unknown }) => {
+        if (timedOut) return
+        if (++results === 1 && !e.is_error && p.answer !== undefined && asks(typeof e.result === 'string' ? e.result : '')) {
+          base.replied_main = true
+          clearTimeout(timer)
+          timer = startClock()   // the reply turn's own clock
+          say(p.answer)
+        } else close()
+      }
+      say(text)
+      const sampler = setInterval(() => noteGroups(proc).catch(() => {}), SAMPLE_MS)
       let stdout = '', stderr = '', code: number, ended: number | undefined
       try {
         const stderrP = new Response(proc.stderr).text()   // drained alongside stdout, so a chatty stderr can't block the run
         const dec = new TextDecoder()
+        let scanned = 0
         for await (const chunk of proc.stdout) {
           stdout += dec.decode(chunk, { stream: true })
           if (first === null && stdout.includes('\n')) first = performance.now() - t0   // first complete JSON line
+          for (let nl = stdout.indexOf('\n', scanned); nl >= 0; nl = stdout.indexOf('\n', scanned)) {
+            const line = stdout.slice(scanned, nl)
+            scanned = nl + 1
+            if (!line.includes('"result"')) continue
+            try { const e = JSON.parse(line); if (e?.type === 'result') turnEnded(e) } catch { /* not JSON */ }
+          }
         }
         stderr = await stderrP
         code = await proc.exited
         ended = performance.now()   // wall time stops here, not after the clean-up below
       } finally {
+        close()
         clearInterval(sampler)
         clearTimeout(timer)
         clearTimeout(killTimer)   // claude is gone: a late SIGKILL would hit whoever has its group number by then
@@ -497,20 +602,32 @@ export async function replay(prompts: EvalPrompt[], o: ReplayOptions): Promise<R
       }
       const wall = (ended ?? performance.now()) - t0
       writeFileSync(`${tag}.stream.jsonl`, stdout)
-      const { events, result } = parseStream(stdout)
+      const { events, result: last } = parseStream(stdout)
+      // One result per turn. The last one's total_cost_usd and modelUsage are the whole conversation's (running totals),
+      // so the cost is counted once; num_turns, duration_api_ms and permission_denials are summed over the turns.
+      // ponytail: num_turns read as per turn, like `usage` (the docs don't say); the smoke run checks it on a replied row.
+      const turns = events.filter((e) => e?.type === 'result') as ClaudeJsonResult[]
+      // A reply turn that ended with no result of its own (a crash, a usage limit, a timeout) leaves turn 1's as the
+      // last: the run has no result, so the limit, api_error, timeout and process checks apply and the reservation stays.
+      const result = turns.length >= (base.replied_main ? 2 : 1) ? last : null
       const answer = result?.result ?? ''
-      writeFileSync(answerFile, answer)
+      writeFileSync(answerFile, turns.map((r) => r.result ?? '').filter(Boolean).join('\n\n'))   // every turn's answer
       const row: RunRow = { ...base, startup_ms: first === null ? null : Math.round(first), wall_ms: Math.round(wall),
         off_model: mainModels(events).some((m) => m !== MODEL),
         claude_code_version: events.find((e) => e?.type === 'system' && e.subtype === 'init')?.claude_code_version || null }
       if (result) {
         const t = usageTotals(result)
-        Object.assign(row, { num_turns: result.num_turns ?? null, total_cost_usd: result.total_cost_usd ?? 0,
+        const sum = (f: (r: ClaudeJsonResult) => unknown) => {
+          const xs = turns.map(f).filter((x): x is number => typeof x === 'number')
+          return xs.length ? xs.reduce((a, b) => a + b, 0) : null
+        }
+        Object.assign(row, { num_turns: sum((r) => r.num_turns), total_cost_usd: result.total_cost_usd ?? 0,
           cache_read_tokens: t.cache_read, cache_write_tokens: t.cache_write, input_tokens: t.input, output_tokens: t.output,
           models: Object.keys(result.modelUsage ?? {}), other_models: Object.keys(result.modelUsage ?? {}).filter((m) => m !== MODEL),
-          duration_api_ms: result.duration_api_ms ?? null,
-          subtype: result.subtype ?? null, permission_denials: result.permission_denials?.length ?? 0,
-          asked: asks(answer), session_id: result.session_id ?? null })
+          duration_api_ms: sum((r) => r.duration_api_ms),
+          subtype: result.subtype ?? null, permission_denials: sum((r) => r.permission_denials?.length) ?? 0,
+          asked: asks(turns[0]?.result ?? ''), asked_again: row.replied_main && turns.length > 1 && asks(answer),
+          session_id: result.session_id ?? null })
         state.spent += row.total_cost_usd - budget   // settled; with no result the cost is unknown, so the reservation stays
       }
       const limited = result
@@ -600,18 +717,18 @@ export async function checkBaseline(prompts: EvalPrompt[], o: { cases: string; w
 }
 
 // ---- Numbers ----
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   if (!xs.length) return null
   const s = [...xs].sort((a, b) => a - b), m = s.length >> 1
   return s.length % 2 ? s[m]! : (s[m - 1]! + s[m]!) / 2
 }
-const pct = (xs: number[], q: number) => {
+export const pct = (xs: number[], q: number) => {
   if (!xs.length) return null
   const s = [...xs].sort((a, b) => a - b)
   return s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)]!
 }
 
-const NOT_RUN: RunRow['status'][] = ['budget', 'limit', 'api_error', 'setup_error', 'interrupted']
+export const NOT_RUN: RunRow['status'][] = ['budget', 'limit', 'api_error', 'setup_error', 'interrupted']
 /** Per run index. Left out of every number: rows not run (budget, limit, api_error, setup_error, interrupted) and rows whose
  *  check stayed flaky. */
 export function perRun(rows: RunRow[]) {
@@ -620,7 +737,7 @@ export function perRun(rows: RunRow[]) {
     const all = rows.filter((r) => r.run === run)
     const rs = all.filter((r) => !NOT_RUN.includes(r.status) && !r.check_flaky)
     const passed = rs.filter((r) => r.success).length
-    const cost = rs.reduce((a, r) => a + r.total_cost_usd, 0)
+    const cost = rs.reduce((a, r) => a + r.total_cost_usd + (r.wingman_cost_usd ?? 0), 0)   // Wingman's own calls too
     const turns = rs.map((r) => r.num_turns).filter((x): x is number => x !== null)
     const st = rs.map((r) => r.startup_ms).filter((x): x is number => x !== null)
     return {
@@ -630,6 +747,8 @@ export function perRun(rows: RunRow[]) {
       cache_read: rs.reduce((a, r) => a + r.cache_read_tokens, 0), cache_write: rs.reduce((a, r) => a + r.cache_write_tokens, 0),
       startup_p50_ms: median(st), startup_p95_ms: pct(st, 0.95), wall_p50_ms: median(rs.map((r) => r.wall_ms)),
       asked: rs.filter((r) => r.asked).length, errors: rs.filter((r) => r.status !== 'ok').length,
+      replied_gate: rs.filter((r) => r.replied_gate).length, replied_main: rs.filter((r) => r.replied_main).length,
+      asked_again: rs.filter((r) => r.asked_again).length,
       off_model: all.filter((r) => r.off_model).length,
       // started with less than the full per-run budget, because the cap was nearly spent: more likely to stop early
       low_budget: rs.filter((r) => r.budget_usd < PER_RUN_BUDGET_USD).length,
@@ -657,6 +776,7 @@ export function summaryMarkdown(rows: RunRow[]): string {
     return `| ${name} | ${xs.map((x) => f(x, d)).join(' | ')} | ${f(median(ok), d)} | ${ok.length ? f(Math.max(...ok) - Math.min(...ok), d) : '-'} |`
   })
   const notes = pr.map((p) => `- run ${p.run}: ${p.passed}/${p.n} passed, ${p.errors} not finished, ${p.asked} ended on a question, ` +
+    `${p.replied_main} got the developer's reply (${p.asked_again} asked again), ${p.replied_gate} answered Wingman's question, ` +
     `${p.off_model} ran the main session on a model other than ${MODEL}` +
     (p.flaky.length ? `, flaky checks left out: ${p.flaky.join(', ')}` : '') +
     (p.not_run.limit ? `, ${p.not_run.limit} stopped by the usage limit` : '') +
@@ -701,6 +821,8 @@ export async function claudeVersion(claude: string[]): Promise<string | null> {
  *  own cap; rows that started on less than the full per-run budget are flagged in the summary instead. */
 const SAME_FIELDS = ['model', 'effort', 'claude_version', 'args', 'jobs', 'prompts_hash', 'cases_hash', 'harness_hash'] as const
 const HASHED = new Set<string>(['args', 'prompts_hash', 'cases_hash', 'harness_hash'])   // compared, never printed
+/** A folder's arm: plain when meta.json has none (written before the rewritten arm existed). */
+export const armOf = (m: { arm?: Arm }): Arm => m.arm ?? 'plain'
 const versionLine = (v: string) => `Claude Code version: ${v}`
 const JOBS_NOTE = '\nStart-up times overlap at -j above 1; compare start-up only from -j 1 runs.\n'
 /** Rows whose init event reports a version other than `<claude> --version` gave at the start (an update mid-pass). */
@@ -769,6 +891,10 @@ export function summarizeDirs(dirs: string[]): string {
       }
     })
   }
+  metas.forEach((m, i) => {   // one arm per summary; the arms are compared by evals/compare.ts
+    if (armOf(m) !== armOf(metas[0])) throw new Error(`arm differs: ${dirs[0]} and ${dirs[i]} (${armOf(metas[0])} and ${armOf(m)})`)
+    if (armOf(m) === 'rewritten' && m.config_hash !== metas[0].config_hash) throw new Error(`config_hash differs: ${dirs[0]} and ${dirs[i]}`)
+  })
   const perDir = dirs.map((d) => readFileSync(join(d, 'runs.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l) as RunRow))
   perDir.forEach((own, i) => {
     const n = versionMismatches(own, metas[i].claude_version)
@@ -799,8 +925,25 @@ export function summarizeDirs(dirs: string[]): string {
     rows.push(...own.map((r) => ({ ...r, run: offset + r.run })))
     offset += Math.max(0, ...own.map((r) => r.run))
   }
-  return [versionLine(metas[0].claude_version), `Model ${metas[0].model} at ${metas[0].effort}. Combined from ${dirs.length} folder(s):`,
+  return [versionLine(metas[0].claude_version), `Model ${metas[0].model} at ${metas[0].effort}, ${armOf(metas[0])} arm. Combined from ${dirs.length} folder(s):`,
     ...from, '', summaryMarkdown(rows)].join('\n') + (metas[0].jobs > 1 ? JOBS_NOTE : '')
+}
+
+/** One classifier call, USD: the P0-4b dev-set rerun's mean ($0.0581 over 189 calls; the largest was $0.0009). */
+export const CLASSIFIER_USD_PER_CALL = 0.00031
+/** --estimate: expected cost of one pass per arm (API-equivalent USD, as total_cost_usd), from earlier plain passes.
+ *  Plain: their mean pass cost, plus a reply turn on each row that has a written answer and ended on a question
+ *  there. A reply turn is put between nothing (low) and that row's whole cost again (high: the answer unblocks a
+ *  session that stopped to ask, which then does the task). Rewritten: plain plus one classifier call per row. */
+export function estimate(passes: RunRow[][], prompts: EvalPrompt[]) {
+  const answered = new Set(prompts.filter((p) => p.answer !== undefined).map((p) => p.id))
+  const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length
+  const base = mean(passes.map((rs) => rs.reduce((a, r) => a + r.total_cost_usd, 0)))
+  const replied = passes.map((rs) => rs.filter((r) => r.asked && answered.has(r.id)))
+  const reply = mean(replied.map((rs) => rs.reduce((a, r) => a + r.total_cost_usd, 0)))
+  const wingman = prompts.length * CLASSIFIER_USD_PER_CALL
+  return { passes: passes.length, rows: prompts.length, answered: answered.size, replies: replied.map((rs) => rs.length), base,
+    plain: { low: base, high: base + reply }, rewritten: { low: base + wingman, high: base + reply + wingman }, wingman }
 }
 
 /** Exit codes: 0 done, 1 a check failed --check-baseline, 2 bad arguments (or a claude command that does not answer
@@ -855,6 +998,24 @@ export async function main(argv: string[]) {
     for (const r of new Set(prompts.map((p) => p.repo))) console.log(repoSnapshot(r))
     return 0
   }
+  if (argv.includes('--estimate')) {
+    const dirs: string[] = []
+    for (let i = argv.indexOf('--estimate') + 1; i < argv.length && !argv[i]!.startsWith('-'); i++) dirs.push(argv[i]!)
+    if (!dirs.length) dirs.push(...['baseline-v2-p1', 'baseline-v2-p2'].map((d) => join(import.meta.dir, 'runs', d)))
+    const missing = dirs.filter((d) => !existsSync(join(d, 'runs.jsonl')))
+    if (missing.length) { console.error(`--estimate: no runs.jsonl in ${missing.join(', ')}`); return 2 }
+    const e = estimate(dirs.map((d) => readFileSync(join(d, 'runs.jsonl'), 'utf8').split('\n').filter((l) => l.trim())
+      .map((l) => JSON.parse(l) as RunRow).filter((r) => !ids || ids.includes(r.id))), prompts)
+    const usd = (x: number) => `$${x.toFixed(2)}`
+    console.log(`From ${e.passes} pass(es) of ${e.rows} rows (${e.answered} with a written answer): a plain pass cost ${usd(e.base)}; ` +
+      `${e.replies.join(' and ')} rows ended on a question that has an answer, so they get a reply turn.\n` +
+      `Expected cost per pass (API-equivalent, plan usage):\n` +
+      `- plain:     ${usd(e.plain.low)} to ${usd(e.plain.high)}\n` +
+      `- rewritten: ${usd(e.rewritten.low)} to ${usd(e.rewritten.high)} (with ${e.rows} classifier calls, about ${usd(e.wingman)})\n` +
+      `Two passes per arm: ${usd(2 * (e.plain.low + e.rewritten.low))} to ${usd(2 * (e.plain.high + e.rewritten.high))} in all. ` +
+      `Hard ceiling per pass: ${e.rows} rows x $${PER_RUN_BUDGET_USD} --max-budget-usd = $${e.rows * PER_RUN_BUDGET_USD}.`)
+    return 0
+  }
   if (argv.includes('--check-baseline')) {
     const rows = await checkBaseline(prompts, { cases, worktrees })
     const bad = rows.filter((r) => !r.ok)
@@ -873,17 +1034,21 @@ export async function main(argv: string[]) {
   const claude = claudeCommand(arg(argv, '--claude', 'claude')!)
   const runs = Number(arg(argv, '--runs', '3'))
   const jobs = Number(arg(argv, '-j', '1'))
+  const arm = arg(argv, '--arm', 'plain') as Arm
+  if (arm !== 'plain' && arm !== 'rewritten') { console.error(`--arm is plain or rewritten, not ${arm}`); return 2 }
   const claude_version = await claudeVersion(claude)
   if (!claude_version) {
     console.error(`\`${claude.join(' ')} --version\` failed, so the runs would fail too; nothing was started`)
     return 2
   }
-  const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp() }
+  const config = arm === 'rewritten' ? await loadConfig() : undefined
+  const o: ReplayOptions = { out, cases, worktrees, claude, runs, jobs, maxCostUsd: Number(cap), stamp: newStamp(), arm, config }
   mkdirSync(out, { recursive: true })
-  writeFileSync(join(out, 'meta.json'), JSON.stringify({ prompts: prompts.length, runs, jobs, claude, claude_version, model: MODEL,
+  writeFileSync(join(out, 'meta.json'), JSON.stringify({ arm, prompts: prompts.length, runs, jobs, claude, claude_version, model: MODEL,
     effort: EFFORT, args: claudeArgs(), max_cost_usd: o.maxCostUsd, stamp: o.stamp, started: new Date().toISOString(),
-    prompts_hash: promptsHash(promptsPath), cases_hash: treeHash(cases), harness_hash: harnessHash() }, null, 2))
-  console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs -> ${out}`)
+    prompts_hash: promptsHash(promptsPath), cases_hash: treeHash(cases), harness_hash: harnessHash(),
+    config_hash: hash(readFileSync(CONFIG_PATH)) }, null, 2))
+  console.log(`${versionLine(claude_version)}\n${prompts.length} prompts x ${runs} runs, ${arm} arm -> ${out}`)
   const rows = await replay(prompts, o)
   if (live.stopping) await live.stopped   // a signal: its worktrees are gone before they are counted
   const md = `${versionLine(claude_version)}\n${versionCheckLine(rows, claude_version)}\n\n${summaryMarkdown(rows)}` +

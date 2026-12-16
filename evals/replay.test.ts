@@ -5,9 +5,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symli
 import { dirname } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { loadConfig } from '../engine/pipeline.ts'
 import { addWorktree, asks, checkBaseline, childEnv, claudeArgs, DISALLOWED_TOOLS, leftoverWorktrees, loadPrompts, mainModels,
   newStamp, promptsHash, removeWorktree, repoSnapshot, rowSettings, runEnv, SAMPLE_MS, summarizeDirs, treeHash, versionCheckLine, worktreePath, main, parseStream, perRun, replay, runCheck,
-  summaryMarkdown, usageTotals, type EvalPrompt, type RunRow } from './replay.ts'
+  summaryMarkdown, usageTotals, estimate, CLASSIFIER_USD_PER_CALL, type EvalPrompt, type RunRow } from './replay.ts'
 import { promptsFrom, scrub, stillSecret } from './extract.ts'
 
 const FAKE = [process.execPath, join(import.meta.dir, 'fake-claude.ts')]
@@ -67,7 +68,7 @@ test('childEnv drops keys, CLAUDE* (but the OAuth token), EVAL_* and npm_*', () 
 
 test('flags: headless stream-json, pinned model and effort, narrow tools, never bare, never bypass', () => {
   const a = claudeArgs().join(' ')
-  expect(a).toContain('-p --output-format stream-json --verbose')
+  expect(a).toContain('-p --input-format stream-json --output-format stream-json --verbose')   // one user message per line
   expect(a).toContain('--model claude-opus-5-5 --effort xhigh')
   expect(a).toContain('Bash(python3 tests/test_*)')
   expect(a).not.toContain('Bash(python3 tests/*)')   // would match tests/router-eval/run_eval.py (nested claude runs)
@@ -125,6 +126,8 @@ test('loadPrompts rejects a bad row', () => {
   expect(bad({ ...prompt('x', 'true'), check: '' })).toThrow(/missing check/)
   expect(bad(prompt('../x', 'true'))).toThrow(/id must match/)
   expect(bad(prompt('x', 'true', { allowed_tools: ['Bash(claude -p *)'] }))).toThrow(/allowed_tools/)
+  for (const answer of ['', '  ', 5, null]) expect(bad({ ...prompt('x', 'true'), answer })).toThrow(/answer must be a non-empty string/)
+  expect(loadPrompts(promptsFile('ok-answer.jsonl', [prompt('x', 'true', { answer: 'the second one' })]))[0]!.answer).toBe('the second one')
   expect(loadPrompts(promptsFile('ok.jsonl', [prompt('armor-0a1b', 'true')])).length).toBe(1)
 })
 
@@ -543,6 +546,180 @@ test('API connection error: the row is api_error, nothing after it runs, main ex
   const par = await withFake({ FAKE_CLAUDE_ERROR: down }, () => replay(slow, opts('out-api-e', { jobs: 2 })))
   expect(par.find((r) => r.id === 'b')).toMatchObject({ status: 'api_error', budget_usd: 0, num_turns: null })
   expect(worktreeCount()).toBe(0)
+})
+
+// ---- P1-7: the fake developer's reply turn, and the rewritten arm ----
+const ANSWER = 'the second config, and keep the old name'
+/** The fake's log lines of one row's process, in order: [turn, message]. */
+const conversation = (log: string, id: string) => {
+  const calls = logLines(log)
+  const pid = calls.find((c) => c.prompt.startsWith(`task ${id}:`))?.pid
+  return calls.filter((c) => c.pid === pid).map((c) => [c.turn, c.prompt])
+}
+
+test('reply turn: the written answer, word for word, once, on the same process, when the first turn ends on a question', async () => {
+  const log = join(tmp, 'fake-reply.log')
+  const rows = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_ANSWERS: JSON.stringify(['Which config should I change?', 'Done.']) }, () =>
+    replay([prompt('ans', 'grep -q Done "$ANSWER"', { answer: ANSWER }), prompt('none', 'true')], opts('out-reply')))
+  // the whole conversation counted once: the last result's running totals; turns summed over the two results
+  expect(rows[0]).toMatchObject({ id: 'ans', status: 'ok', success: true, asked: true, replied_main: true, asked_again: false,
+    replied_gate: false, num_turns: 6, total_cost_usd: 0.085, cache_read_tokens: 42000, cache_write_tokens: 10400, wingman_cost_usd: 0 })
+  expect(conversation(log, 'ans')).toEqual([[1, 'task ans: make the change'], [2, ANSWER]])
+  // one process, one --max-budget-usd: the row's budget covers both turns
+  expect(logLines(log).filter((c) => c.prompt === ANSWER)[0].argv.join(' ')).toContain('--max-budget-usd 5')
+  // the check runs after the last turn; the answer file holds every turn's answer
+  expect(readFileSync(join(tmp, 'out-reply', 'ans-r1.answer.txt'), 'utf8')).toBe('Which config should I change?\n\nDone.')
+  // no answer written: no reply, the question is still counted
+  expect(rows[1]).toMatchObject({ id: 'none', status: 'ok', asked: true, replied_main: false, num_turns: 3, total_cost_usd: 0.0425 })
+  expect(conversation(log, 'none')).toEqual([[1, 'task none: make the change']])
+  expect(summaryMarkdown(rows)).toContain("2 ended on a question, 1 got the developer's reply (0 asked again), 0 answered Wingman's question")
+  expect(worktreeCount()).toBe(0)
+})
+
+test('reply turn: a second question gets no reply; no question, or an error, gets none at all', async () => {
+  const log = join(tmp, 'fake-reply2.log')
+  const again = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_ANSWERS: JSON.stringify(['Which config?', 'And which name?', 'Done.']) }, () =>
+    replay([prompt('again', 'true', { answer: ANSWER })], opts('out-reply2')))
+  expect(again[0]).toMatchObject({ status: 'ok', replied_main: true, asked_again: true, num_turns: 6 })
+  expect(conversation(log, 'again')).toEqual([[1, 'task again: make the change'], [2, ANSWER]])
+  const quiet = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_ANSWER: 'Done. Anything else?' }, () =>
+    replay([prompt('quiet', 'true', { answer: ANSWER })], opts('out-reply3')))
+  expect(quiet[0]).toMatchObject({ status: 'ok', asked: true, replied_main: true })   // "Anything else?" is a question too
+  const done = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_ANSWER: 'Done.' }, () =>
+    replay([prompt('done', 'true', { answer: ANSWER })], opts('out-reply4')))
+  expect(done[0]).toMatchObject({ status: 'ok', asked: false, replied_main: false, num_turns: 3 })
+  expect(conversation(log, 'done')).toEqual([[1, 'task done: make the change']])
+  const err = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_ERROR: 'Which file did you mean?' }, () =>
+    replay([prompt('err', 'true', { answer: ANSWER })], opts('out-reply5')))
+  expect(err[0]).toMatchObject({ status: 'run_error', replied_main: false })
+  expect(conversation(log, 'err')).toEqual([[1, 'task err: make the change']])
+  expect(worktreeCount()).toBe(0)
+})
+
+test('timeout is per turn: the clock restarts when the reply is sent; a reply turn over the limit still times out', async () => {
+  const env = { FAKE_CLAUDE_ANSWERS: JSON.stringify(['Which config?', 'Done.']) }
+  // each turn 600 ms, 1,000 ms per turn: 1,200 ms in all, under the limit turn by turn
+  const ok = await withFake({ ...env, FAKE_CLAUDE_TURN_MS: '[600, 600]' }, () =>
+    replay([prompt('slow2', 'true', { answer: ANSWER })], opts('out-turn-ok', { timeoutMs: 1000, killAfterMs: 200 })))
+  expect(ok[0]).toMatchObject({ status: 'ok', replied_main: true, num_turns: 6 })
+  expect(ok[0]!.wall_ms).toBeGreaterThan(1000)
+  const late = await withFake({ ...env, FAKE_CLAUDE_TURN_MS: '[100, 3000]' }, () =>
+    replay([prompt('slow3', 'true', { answer: ANSWER })], opts('out-turn-late', { timeoutMs: 1000, killAfterMs: 200 })))
+  expect(late[0]).toMatchObject({ status: 'timeout', replied_main: true })
+  expect(worktreeCount()).toBe(0)
+})
+
+// A reply turn that ends with no result of its own: the row has no result, as a single turn with none had before P1-7.
+const ASKS = { FAKE_CLAUDE_ANSWERS: JSON.stringify(['Which config?', 'Done.']) }
+test('reply turn with no result, usage limit: the row is limit and the pass stops', async () => {
+  const rows = await withFake({ ...ASKS, FAKE_CLAUDE_NO_RESULT: '2', FAKE_CLAUDE_STDERR: 'Claude AI usage limit reached' }, () =>
+    replay([prompt('lim1', 'true', { answer: ANSWER }), prompt('lim2', 'true')], opts('out-noresult-limit')))
+  expect(rows.map((r) => [r.id, r.status, r.replied_main, r.total_cost_usd, r.budget_usd])).toEqual([
+    ['lim1', 'limit', true, 0, 5], ['lim2', 'limit', false, 0, 0]])   // lim2 never started
+  expect(rows[0]!.error).toContain('usage limit reached')
+  expect(worktreeCount()).toBe(0)
+})
+
+test('reply turn with no result, timeout: the row is timeout and keeps its reservation', async () => {
+  // 5.6 cap: if the first row's $5 reservation were settled to turn 1's cost, the second would start on $5, not $0.60
+  const rows = await withFake({ ...ASKS, FAKE_CLAUDE_TURN_MS: '[0, 5000]' }, () =>
+    replay([prompt('to1', 'true', { answer: ANSWER }), prompt('to2', 'true')],
+      opts('out-noresult-timeout', { maxCostUsd: 5.6, timeoutMs: 800, killAfterMs: 200 })))
+  expect(rows.map((r) => [r.id, r.status, r.replied_main, r.total_cost_usd, r.budget_usd])).toEqual([
+    ['to1', 'timeout', true, 0, 5], ['to2', 'ok', false, 0.0425, 0.6]])
+  expect(worktreeCount()).toBe(0)
+})
+
+test('reply turn with no result, crash: the row is process and keeps its reservation', async () => {
+  const rows = await withFake({ ...ASKS, FAKE_CLAUDE_NO_RESULT: '2' }, () =>
+    replay([prompt('cr1', 'true', { answer: ANSWER }), prompt('cr2', 'true')], opts('out-noresult-crash', { maxCostUsd: 5.6 })))
+  expect(rows.map((r) => [r.id, r.status, r.success, r.replied_main, r.total_cost_usd, r.budget_usd])).toEqual([
+    ['cr1', 'process', false, true, 0, 5], ['cr2', 'ok', true, false, 0.0425, 0.6]])
+  expect(rows[0]!.error).toContain('fake claude: crashed')
+  expect(worktreeCount()).toBe(0)
+})
+
+const READING = (r: object = {}) => JSON.stringify({ workflow: 'change', task_type: null, ask: null, second_job: null, size: 'small',
+  risk_high: false, continues_previous: false, ...r })
+const ASKING = READING({ workflow: 'diagnose', ask: { slot: 'symptom', question: 'What do you see?' } })
+
+test('rewritten arm: Wingman asks, the written answer goes under its slot; with none, the skip path; one record per row', async () => {
+  const config = await loadConfig()
+  const log = join(tmp, 'fake-rw.log')
+  const out = join(tmp, 'out-rw')
+  const rows = await withFake({ FAKE_CLAUDE_LOG: log, FAKE_CLAUDE_READING: ASKING }, () =>
+    replay([prompt('g', 'true', { answer: ANSWER }), prompt('s', 'true')], opts('out-rw', { arm: 'rewritten', config })))
+  expect(rows.map((r) => [r.id, r.status, r.replied_gate, r.replied_main, r.wingman_cost_usd])).toEqual([
+    ['g', 'ok', true, false, 0.0004], ['s', 'ok', false, false, 0.0004]])
+  expect(conversation(log, 'g')).toEqual([[1, `task g: make the change\nsymptom: ${ANSWER}`]])
+  expect(conversation(log, 's')).toEqual([[1, 'task s: make the change']])   // runOnce's skip path: an empty answer adds nothing
+  const recs = readFileSync(join(out, 'decisions.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  expect(recs.map((r) => [r.id, r.run, r.asked_question, r.pass_through, r.prompt_text, r.rewritten_text])).toEqual([
+    ['g', 1, true, false, null, null], ['s', 1, true, false, null, null]])
+  for (const r of recs) {
+    expect(Object.keys(r).sort()).toEqual(['added', 'asked_question', 'chars_added', 'classifier_call', 'enhancer_latency_ms', 'id',
+      'pass_through', 'prompt_text', 'reason', 'rewritten_text', 'rules_ms', 'run', 'sent_chars', 'side'])
+    expect(r.classifier_call).toMatchObject({ outcome: 'ok', cost_usd: 0.0004 })
+    expect(typeof r.rules_ms).toBe('number')
+    expect([r.added, r.side]).toEqual([[], false])
+  }
+  expect(recs.map((r) => r.sent_chars)).toEqual([`task g: make the change\nsymptom: ${ANSWER}`.length, 'task s: make the change'.length])
+  expect(readFileSync(join(out, 'decisions.jsonl'), 'utf8')).not.toContain('make the change')   // no text in the records
+  expect(perRun(rows)[0]!.cost_total_usd).toBeCloseTo(2 * (0.0425 + 0.0004), 10)   // Wingman's own call is counted
+  expect(worktreeCount()).toBe(0)
+})
+
+test('the reply turn is the same in both arms: same flags, same second message', async () => {
+  const config = await loadConfig()
+  const [lp, lr] = [join(tmp, 'fake-same-p.log'), join(tmp, 'fake-same-r.log')]
+  const env = { FAKE_CLAUDE_ANSWERS: JSON.stringify(['Which config?', 'Done.']), FAKE_CLAUDE_READING: READING() }
+  const p = await withFake({ ...env, FAKE_CLAUDE_LOG: lp }, () => replay([prompt('same', 'true', { answer: ANSWER })], opts('out-same-p')))
+  const r = await withFake({ ...env, FAKE_CLAUDE_LOG: lr }, () =>
+    replay([prompt('same', 'true', { answer: ANSWER })], opts('out-same-r', { arm: 'rewritten', config })))
+  expect(conversation(lp, 'same')).toEqual(conversation(lr, 'same'))   // the reading asks nothing: the text goes as typed
+  const argv = (l: string) => logLines(l).map((c) => c.argv.join(' '))
+  expect(argv(lr)).toEqual(argv(lp))
+  expect([p[0]!.replied_main, r[0]!.replied_main, r[0]!.replied_gate]).toEqual([true, true, false])
+})
+
+test('--arm: meta.json records the arm and the config hash; --summarize refuses mixed arms; a folder with no arm is plain', async () => {
+  const [p, r] = [join(tmp, 'arm-p'), join(tmp, 'arm-r')]
+  expect(await main(mainArgs('arm-p', p, ['x']))).toBe(0)
+  expect(await main([...mainArgs('arm-r', r, ['x']), '--arm', 'rewritten'])).toBe(0)
+  const meta = (d: string) => JSON.parse(readFileSync(join(d, 'meta.json'), 'utf8'))
+  expect([meta(p).arm, meta(r).arm]).toEqual(['plain', 'rewritten'])
+  expect(meta(r).config_hash).toMatch(/^[0-9a-f]+$/)
+  expect(existsSync(join(r, 'decisions.jsonl'))).toBe(true)
+  expect(existsSync(join(p, 'decisions.jsonl'))).toBe(false)
+  expect(() => summarizeDirs([p, r])).toThrow('arm differs')
+  expect(await main(['--summarize', p, r])).toBe(2)
+  const copy = (from: string, name: string, change: (m: any) => object) => {
+    const d = join(tmp, name)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'runs.jsonl'), readFileSync(join(from, 'runs.jsonl')))
+    writeFileSync(join(d, 'meta.json'), JSON.stringify(change({ ...meta(from), started: `${meta(from).started}-${name}` })))
+    return d
+  }
+  const old = copy(p, 'arm-old', ({ arm: _, ...m }) => m)   // written before the arm was recorded: plain
+  expect(summarizeDirs([p, old])).toContain('plain arm')
+  expect(() => summarizeDirs([r, old])).toThrow('arm differs')
+  const r2 = copy(r, 'arm-r2', (m) => ({ ...m, config_hash: 'f00' }))
+  expect(() => summarizeDirs([r, r2])).toThrow('config_hash differs')
+  expect(summarizeDirs([r, copy(r, 'arm-r3', (m) => m)])).toContain('rewritten arm')
+  expect(summarizeDirs([p, copy(p, 'arm-p2', (m) => ({ ...m, config_hash: 'f00' }))])).toContain('plain arm')   // plain never reads it
+  expect(await main([...mainArgs('arm-bad', join(tmp, 'arm-bad'), ['x']), '--arm', 'both'])).toBe(2)
+  expect(worktreeCount()).toBe(0)
+})
+
+test('--estimate: a plain pass costs the baseline, plus up to each answered question row again; rewritten adds the classifier', async () => {
+  const r = (id: string, cost: number, asked: boolean) => ({ id, total_cost_usd: cost, asked }) as RunRow
+  const ps = [prompt('a', 'true', { answer: 'x' }), prompt('b', 'true'), prompt('c', 'true', { answer: 'y' })]
+  // pass 1: a and b asked (b has no answer); pass 2: a and c asked
+  const e = estimate([[r('a', 2, true), r('b', 3, true), r('c', 1, false)], [r('a', 4, true), r('b', 3, false), r('c', 1, true)]], ps)
+  expect([e.base, e.replies, e.plain]).toEqual([7, [1, 2], { low: 7, high: 7 + (2 + 5) / 2 }])
+  expect(e.rewritten.low).toBeCloseTo(7 + 3 * CLASSIFIER_USD_PER_CALL, 12)
+  expect(e.rewritten.high - e.rewritten.low).toBeCloseTo(3.5, 12)
+  expect(await main(['--prompts', promptsFile('est.jsonl', ps), '--estimate', join(tmp, 'no-such-pass')])).toBe(2)
 })
 
 test('main refuses to start without --max-cost-usd', async () => {
