@@ -54,14 +54,13 @@ The step-by-step record, with every review round and the developer's words, is i
     - the reply on stdin works live, `num_turns` is per turn (the code's sum is right), and `total_cost_usd` is a running total (the code's last-result cost is right);
     - rewritten: the bug_fix row was sent as a brief (820 characters) and did the work without asking; the planning row went as typed, asked, and got the reply;
     - plain orient-c2bda2d52c had a third result from a background task after the reply turn (known-issues, P1-7 finding 10); the check and the cost are unaffected.
-  - The reply turns cost far more than `--estimate` assumed: the two plain rows cost 3.3× and 3.9× their baseline, because after the answer Claude does the work.
-    - Revised from the baseline passes with that ratio: $84–112 and 3.9–5.7 hours per pass (16 to 20 rows get a reply), about $350–420 and 16–22 hours for the four passes.
-    - A $110 cap per pass is too tight: the harness reserves $5 a row, so near the cap the last rows start with a smaller budget.
+  - Plain pass 1, 16 December 2026 (`4518372`, cap $150; evals/runs/p17-plain-p1, git-ignored):
+    - 48/65 pass (baseline 50/65 in both passes), 0 not finished; $57.36 and 2 h 40 min; 22 rows ended on a question, 16 got the reply (6 asked again), the other 6 have no written answer;
+    - the 16 replied rows cost 1.49× their baseline average ($21.70 against $14.53) and 12 pass (baseline 13 and 12); the other 49 cost 1.01× theirs;
+    - repo snapshots identical apart from their timestamp line; no worktree left; every row on Claude Code 2.1.337 and claude-opus-5-5.
+  - The smoke run's 3.3–3.9× for a replied row was its two rows only; pass 1 measured 1.49×. So a plain pass is about $55–65 and 2.5–3 hours, not the $84–112 estimated from the smoke run.
   - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
-- Next: P1-7, the replay through Wingman against the baseline. The plain arm is rerun with the answerer, twice, as well as the rewritten arm.
-  - The developer's answers are written (16 December 2026): one per prompt, all 65, in the git-ignored `evals/runs/p1-7-answers.md`. Copy them into an `answer` field in `evals/prompts.jsonl` first (evals/CONTRACT.md); evals/runs/ holds run output and can be cleared.
-  - Still to build before any paid run: the rewritten arm in replay.ts; the reply turn (runs use `--no-session-persistence` today, so the change must be the same in both arms); the answer to Wingman's gate question; the comparison step (paired Δ and its 95% range); the half-width bound from the baseline's two passes.
-  - Four passes, about $50 each, under the approved $110 cap per pass. Each paid pass still needs the developer's yes, as in the run procedure. Everything else waits until P1-7 is done.
+- Next in P1-7: plain pass 2, then the rewritten arm twice (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
 - P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
 
 ## Paused
@@ -69,7 +68,9 @@ The step-by-step record, with every review round and the developer's words, is i
 
 ## Questions for the developer
 Open:
-1. **The cap per pass, and the go for plain pass 1.** 65 rows, expected $84–112 and 4–6 hours. Suggested cap: $150. Blocks: all four full passes.
+1. **The go for plain pass 2.** 65 rows, cap $90 (1.5× pass 1, rounded up), expected $55–65 and 2.5–3 hours. Blocks: the rest of P1-7.
+
+Answered by the developer on 16 December 2026: the cap for plain pass 1 is $150, and pass 1 is approved. Done the same day, $57.36.
 
 Answered by the developer on 16 December 2026 (P1-7 batch):
 1. The rewritten arm's policy: `brief` on change and diagnose, `pass` on the rest. It is a replay option, `--policy change=brief,diagnose=brief`. The shipped config stays all `pass` until the replay earns the briefs back (ADR-0010).
