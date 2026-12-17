@@ -64,6 +64,10 @@ The step-by-step record, with every review round and the developer's words, is i
     - repo snapshots identical apart from their timestamp line; no worktree left; every row on Claude Code 2.1.337 and claude-opus-5-5;
     - `--summarize` combines it with pass 1 (success 0.738 and 0.754, cost per completed task $1.195 and $1.202);
     - the plain arm's own noise over the two passes (`compare.ts --noise`): ±0.176 over the 21 bug_fix and feature rows (6 of 21 flipped), ±0.066 over all 65 (9 flipped), close to the baseline's bound.
+  - Rewritten pass 1, first try, 17 December 2026 (`c231e09`, cap $90; evals/runs/p17-rewritten-p1, git-ignored, not used): it stopped at 10:22, after 1 h 15 min, when the Claude Code session that started it ended, which also ends its background commands. The harness marked the other 53 rows `interrupted`.
+    - 12 rows finished, all bug_fix: 3 pass (the same 12 passed 4 in each plain pass); fullstack-474fdee518 hit the 20-minute turn timeout. Spent $16.38 plus that row's unknown cost (at most its $5 budget).
+    - 7 of the 12 went as a brief, 2 as typed, 3 passed through (2 pastes, 1 unsure). decisions.jsonl's text fields are null.
+    - The after-snapshot, taken by hand at 10:23, is identical apart from its timestamp line; no worktree left.
   - The smoke run's 3.3–3.9× for a replied row was its two rows only; pass 1 measured 1.49×. So a plain pass is about $55–65 and 2.5–3 hours, not the $84–112 estimated from the smoke run.
   - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
 - Next in P1-7: the rewritten arm twice (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
@@ -74,7 +78,9 @@ The step-by-step record, with every review round and the developer's words, is i
 
 ## Questions for the developer
 Open:
-1. **The go for rewritten pass 1.** 65 rows, `--arm rewritten --policy change=brief,diagnose=brief`, cap $90, expected $55–65 and 2.5–3 hours (the smoke run's rewritten rows cost about what plain's did). One pass fits one usage window: pass 1 and pass 2's first try together hit the limit at about $82. Blocks: the rest of P1-7.
+1. **The go for rerunning rewritten pass 1 in full.** 65 rows, `--arm rewritten --policy change=brief,diagnose=brief`, cap $90, expected $55–65 and 2.5–3 hours, in a new folder. One pass fits one usage window: pass 1 and pass 2's first try together hit the limit at about $82. The session that starts it must stay open until it ends, or it is started detached from the session. Blocks: the rest of P1-7.
+
+Answered by the developer on 17 December 2026: rewritten pass 1 is approved at a $90 cap, started at once. Its first try was cut off when the session ended (see In progress).
 
 Answered by the developer on 16 and 17 December 2026: plain pass 2 is approved at a $90 cap (1.5× pass 1, rounded up), and after the usage limit stopped it, it is rerun in full once the limit resets. Done on 17 December, $58.89.
 
