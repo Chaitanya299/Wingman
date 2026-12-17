@@ -68,9 +68,16 @@ The step-by-step record, with every review round and the developer's words, is i
     - 12 rows finished, all bug_fix: 3 pass (the same 12 passed 4 in each plain pass); fullstack-474fdee518 hit the 20-minute turn timeout. Spent $16.38 plus that row's unknown cost (at most its $5 budget).
     - 7 of the 12 went as a brief, 2 as typed, 3 passed through (2 pastes, 1 unsure). decisions.jsonl's text fields are null.
     - The after-snapshot, taken by hand at 10:23, is identical apart from its timestamp line; no worktree left.
+  - Rewritten pass 1, 17 December 2026 (`7bb6cf4`, cap $90; evals/runs/p17-rewritten-p1b, git-ignored), the rerun in full:
+    - 42/65 pass (plain: 48 and 49), all 65 `ok`, 0 not finished; $63.94 (plain: $57.36 and $58.89) and 3 h 28 min; Wingman's own calls $0.035.
+    - The 21 bug_fix and feature rows: 6 pass (plain: 10 in each pass), Δ ≈ −0.19 against the plain arm's ±0.176. Two rows are clean losses (plain passed both times, rewritten failed), both briefs: orient-c2bda2d52c and armor-f41433c165. No clean wins. One pass only, so no verdict yet.
+    - Wingman sent 26 as a brief, 36 as typed, and passed 3 through (2 pastes, 1 unknown). The briefed gate rows: 6 of 17 pass (plain: 9 and 10). The rows sent as typed outside the gate, a plain repeat inside this pass: 30 of 34 (plain: 32 and 31), within noise.
+    - 23 rows ended on a question, 16 got the reply (4 asked again). Wingman asked its own question once, on armor-f41433c165, which has no written answer, so it got no reply (as the contract says).
+    - decisions.jsonl's text fields are null; no worktree left under the harness's worktree folders; no limit hit.
+    - **The after-snapshot changed**, in one repo: PR-Review-Tool-master gained a worktree (`.claude/worktrees/agent-aa5a0c00f5169e9a8`, 36 changed files) and a branch (`worktree-agent-aa5a0c00f5169e9a8`). Row armor-7cfe348160 (refactor, fail) started a background subagent with `isolation: worktree` at 12:54, and Claude Code put that worktree inside the main checkout, based on the repo's latest main, not inside the run's own worktree. The checkout's HEAD and files are unchanged. No other row in the four P1-7 passes or the baseline did this. Left in place for the developer (see Questions).
   - The smoke run's 3.3–3.9× for a replied row was its two rows only; pass 1 measured 1.49×. So a plain pass is about $55–65 and 2.5–3 hours, not the $84–112 estimated from the smoke run.
   - The lead's noise bound from the baseline's two passes: the half-width is at least ±0.173 over the 21 bug_fix and feature rows (6 of 21 flipped between passes) and ±0.076 over all 65. Both are under the ±0.20 line, so no extra prompts or runs are needed first. BEATS needs Δ ≥ +0.10 with the whole range above 0, so in practice Δ must be above about +0.17.
-- Next in P1-7: the rewritten arm twice (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
+- Next in P1-7: rewritten pass 2 (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
 - P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
 
 ## Paused
@@ -78,9 +85,11 @@ The step-by-step record, with every review round and the developer's words, is i
 
 ## Questions for the developer
 Open:
-1. **The go for rerunning rewritten pass 1 in full.** 65 rows, `--arm rewritten --policy change=brief,diagnose=brief`, cap $90, expected $55–65 and 2.5–3 hours, in a new folder. One pass fits one usage window: pass 1 and pass 2's first try together hit the limit at about $82. The session that starts it must stay open until it ends, or it is started detached from the session. Blocks: the rest of P1-7.
+1. **The go for rewritten pass 2.** 65 rows, the same command as pass 1, cap $90, expected $64–70 and about 3.5 hours, in a new folder. It is what lets compare.ts give a verdict; pass 1 leans worse (6 against 10 on the 21 gate rows). The alternatives: stop at one rewritten pass, or change the policy (for example change prompts as typed) before spending more. Blocks: the rest of P1-7.
+2. **The stray worktree in PR-Review-Tool-master** (see In progress). Remove it (`git worktree remove --force` on `.claude/worktrees/agent-aa5a0c00f5169e9a8`, then delete the branch `worktree-agent-aa5a0c00f5169e9a8`; this drops the subagent's 36 uncommitted edits, which are eval output), or leave it for the developer. Blocks nothing.
+3. **Fix the harness now or after P1-7.** Stopping rows from making worktrees in the main checkouts changes evals/replay.ts, so its harness_hash changes and `--summarize` and compare.ts would refuse to combine pass 2 with the three finished passes. The lead's recommendation: run pass 2 unchanged, check its snapshot, and have the eval agent fix it after P1-7 (1 row in about 360 so far). Blocks: pass 2.
 
-Answered by the developer on 17 December 2026: rewritten pass 1 is approved at a $90 cap, started at once. Its first try was cut off when the session ended (see In progress).
+Answered by the developer on 17 December 2026: rewritten pass 1 is approved at a $90 cap, started at once. Its first try was cut off when the session ended (see In progress). The rerun in full is approved ("Yes, rerun it"); done the same day, $63.94.
 
 Answered by the developer on 16 and 17 December 2026: plain pass 2 is approved at a $90 cap (1.5× pass 1, rounded up), and after the usage limit stopped it, it is rerun in full once the limit resets. Done on 17 December, $58.89.
 
@@ -109,3 +118,4 @@ The six from 14 December were answered on 15 December 2026:
 - Under a "brief" rewrite policy, RTF has no `progress` wording, so such a prompt goes as typed. The type-agnostic `scout_first` line can also point a whole-repo status question at the scout. Both are left to P1-7, which sets the policies; today every policy is "pass".
 - With `haiku: false` (rules only, set only by tests), an unsure prompt is still rewritten from the rules' guess. The developer chose a doc line, not a change.
 - evals/replay.ts keeps its own copy of `childEnv`; it could import the one in drivers/headless.ts.
+- A replay row can escape its worktree: a subagent started with `isolation: worktree` gets its worktree inside the repo's main checkout (`.claude/worktrees/`), based on the repo's latest main. Seen once, in rewritten pass 1 (armor-7cfe348160). The repo snapshot catches it after the pass.
