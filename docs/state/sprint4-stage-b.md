@@ -33,6 +33,12 @@ The step-by-step record, with every review round and the developer's words, is i
   - The v2 eval (`df5cdb8`): workflow right on 53 of 65 (v1: 42), risk floor on 6 of 10 with no false positives, and 0 of 189 calls timed out at the new 6 s Haiku limit. About $0.10.
   - Step 6 part A (`d045c09`): 142 held-out rows, git-ignored (random 50, ask 30, high-risk 22, control 40), 28 of them blind. `--heldout` refuses until every row is confirmed.
   - A 21st task type, `progress`, for where the work stands (ADR-0011). It sits under question with `codebase_question`'s rules row and is never delegated to a subagent (ADR-0012) (`fd8f31f`).
+- Tag and push, 20 December 2026 (developer's yes, "Scrub history, push"):
+  - The annotated tag `sprint4-p1-7-rewrite-tested` marks the state after rewritten pass 1 and its first analysis (`fff04fc`).
+  - Before the first push, the branch's history from origin/main up was rewritten to take local paths (the username) out of 22 files under docs/sprint4/: 23 lines, nothing else changed.
+  - Then the branch and the tag were pushed to origin, with no force-push and not main. A scan found no secrets, no .env file and no prompt or answer text in the pushed files.
+  - 58 of the 64 commits got new hashes, so hashes written in these docs before 20 December are from the old history. The old-to-new list is in `.git/scrub-commit-map-2026-12-20.txt` (local only).
+  - The local `classifier-v1` tag moved to its rewritten commit (`2eecdcd`) and is not pushed.
 
 ## Done (14 December 2026)
 - P0-4 baseline: pass 1 50/65, $49.02; pass 2 50/65, $50.91. Success spread 0.000, cost-per-completed spread about 4%. Pass 3 is skipped (developer), and the Phase 0 gate is now two agreeing passes. `--summarize` over passes 1 and 2 (15 December): success 0.769 both passes, cost per completed task $0.980 and $1.018 (spread 3.8%); the Phase 0 gate passes. Output in evals/runs/baseline-v2/.
@@ -85,7 +91,65 @@ The step-by-step record, with every review round and the developer's words, is i
     - Plain cost by task type, per pass: feature $17.08 (9 rows, 67% pass), bug_fix $12.68 (12 rows, 33%), security $6.82, codebase_question $6.44 (20 rows, 92%). The types that pass 92–100% take about $17 of $58 (30%), all on Opus at xhigh.
     - It matches sprint 3 (docs/STATE.md): rewording without a question cost about −0.2 a run, twice, and asking for a value only the developer knows gained +0.72 to +0.90 a run.
     - A second rewritten pass cannot reach BEATS: Δ ≥ +0.10 over two passes needs 19 of 21 in pass 2, and plain passes 10.
-- Next in P1-7: rewritten pass 2 (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done.
+  - Why the briefs lost, free analysis, 20 December 2026 (no paid run; read-only; nothing under evals/ changed; the three run folders p17-plain-p1, p17-plain-p2b, p17-rewritten-p1b):
+    - **How the sent text was found.** The stream files do not hold the sent prompt: the harness does not echo the user message, and decisions.jsonl has no text. So each brief was rebuilt offline from the frozen code: the classifier's free rules on the typed prompt, every possible model reading, and the rewriter. The kept reading is the one whose tags and sent length match the log; all 26 briefs matched exactly one. Claude's thinking is not kept in the streams, so "acted on" below means visible actions only.
+    - **The 17 briefed gate rows.** Pass is plain 1 / plain 2 / rewritten; turns and cost are in the same order.
+      - Additions: R role (its domain), Dc done when the covering tests pass, Dn done when a new test and all tests pass, H hypotheses first, W fix the confirmed cause with a failing test, Sc scout first, Pl list files first, Ps numbered plan, S subagents, G guardrails, Rv reviewer subagent at the end.
+      - Every addition listed was sent.
+
+      | id | pass | chars added | additions | turns | cost $ |
+      |---|---|---|---|---|---|
+      | armor-5ef819df97 | P F F | 231 | R (tooling), Dc | 23 / 15 / 12 | 0.63 / 0.45 / 0.39 |
+      | armor-60d25ae9ab | P P P | 557 | R (backend), H, W, Dn, Sc | 51 / 53 / 59 | 1.57 / 1.73 / 1.67 |
+      | orient-1190632935 | F F F | 395 | R (docs), H, W | 9 / 13 / 11 | 0.25 / 0.28 / 0.26 |
+      | orient-c2bda2d52c | P P F | 481 | R (docs), H, W, Dn | 38 / 44 / 57 | 1.27 / 0.87 / 1.33 |
+      | orient-f52628bbc6 | F F F | 481 | R (docs), H, W, Dn | 60 / 42 / 51 | 1.55 / 1.00 / 1.64 |
+      | orient-9a55f43c2d | F P F | 491 | R (tooling), H, W, Dn | 14 / 15 / 36 | 0.23 / 0.28 / 1.07 |
+      | orient-8d4e9987e3 | F F F | 491 | R (tooling), H, W, Dn | 14 / 10 / 10 | 0.36 / 0.34 / 0.29 |
+      | fullstack-474fdee518 | F P F | 481 | R (docs), H, W, Dn | 12 / 63 / 44 | 0.46 / 1.80 / 1.83 |
+      | armor-a1b69215c7 | P P P | 562 | R (backend), G, Pl, Rv, S | 112 / 111 / 83 | 4.38 / 4.44 / 4.53 |
+      | armor-f41433c165 | P P F | 218 | R (data), Dc | 82 / 46 / 78 | 2.89 / 1.23 / 2.42 |
+      | portfolio-911b1a1d10 | P P P | 221 | R (backend), Dc | 68 / 88 / 93 | 2.47 / 3.02 / 3.82 |
+      | portfolio-56c6f3c540 | P F F | 228 | R (infra), Dc | 19 / 10 / 11 | 0.48 / 0.38 / 0.43 |
+      | orient-3d59e024bf | F F F | 231 | R (tooling), Dc | 24 / 20 / 17 | 0.76 / 0.94 / 0.46 |
+      | orient-22b0e158a8 | F F F | 537 | R (docs), Dc, G, Pl, Rv | 37 / 47 / 49 | 0.80 / 1.26 / 2.29 |
+      | orient-bba37715b0 | F P P | 481 | R (docs), H, W, Dn | 23 / 38 / 46 | 0.77 / 1.14 / 1.59 |
+      | jobcrawler-09aa46996c | P P P | 221 | R (backend), Dc | 54 / 48 / 36 | 2.11 / 2.40 / 1.19 |
+      | jobcrawler-852098357a | P P P | 416 | R (docs), Dc, Ps, S | 65 / 79 / 60 | 2.30 / 2.41 / 2.03 |
+      | **all 17** | 9 / 10 / 6 | 218–562, median 481 | | 705 / 742 / 753 | 23.27 / 23.95 / 27.24 |
+
+    - **What Claude acted on**, on the 17 rows:
+      - The test lines: Claude wrote a test file on 12 rows (plain 4 and 5) and tried to run tests on 13 (plain 4 and 6). Test commands blocked by the eval's deny rules: 59 on the 26 briefed rows (plain 17 and 18). On the 39 unbriefed rows of the same pass, test behaviour did not change: test files on 3 rows (plain 2 and 3), tried tests on 4 (plain 2 and 5).
+      - Hypotheses and plan: no visible sign. No to-do tool was used, and the word "hypothesis" appears once. On 5 of the 6 investigate rows that edited, Claude read more before its first edit; that fits hypotheses-first, but the reasoning itself is hidden.
+      - Subagents, reviewer and scout: used on 2 of the 4 rows with those lines (armor-a1b69215c7, 3 subagents; orient-22b0e158a8, 1 reviewer). Not used on armor-60d25ae9ab (scout) or jobcrawler-852098357a (subagents).
+    - **The two clean losses.**
+      - orient-c2bda2d52c, an investigate brief: 57 turns against 38 and 44. It wrote a test file and tried tests 5 times (plain 0). Its change touched 6 of the 21 files in the case's reference fix (plain 10 and 11) and had 3 of the 5 things the check looks for (plain 5 and 5). So it made a narrower fix plus a detour into tests.
+      - armor-f41433c165, the lightest brief (role and done-when, 218 characters): turns, tests and files look like plain pass 1, and it had more of what the check looks for than plain pass 2, which passed. Can't tell why it failed; possibly noise.
+    - **The other four rows that did worse.** armor-5ef819df97, orient-9a55f43c2d, fullstack-474fdee518 and portfolio-56c6f3c540 are rows plain also splits on (one pass, one fail). Three of their rewritten failures look like plain's own failures on those rows: fewer of the reference fix's files, or no edit at all. fullstack-474fdee518 touched the same reference-fix files as its passing plain run, so for it, can't tell. orient-9a55f43c2d also cost about 4× (36 turns and $1.07, against 14–15 and $0.23–0.28), with 10 blocked tool calls against 2 and 3.
+    - **Role and done-when against the hidden check.**
+      - Role: the keyword rules gave 13 of the 17 a role that is not backend (docs 7, tooling 4, data 1, infra 1). Against the kinds of files in each reference fix, the role fits on 14 of 17 (a rough measure), and 5 of the 6 rows that did worse had a fitting role.
+      - Done-when: 15 of the 17 got a done-when about tests, but the hidden check runs tests on only 4 of the 17. The other 13 check file content or output. All of the drop sits in the 12 rows where the done-when asks for tests and the check does not run them: rewritten 3 pass, plain 6 and 6. The 5 rows where the two match, or there is no done-when, pass 3, as plain would predict. This overlaps the investigate lines and the noisy rows, so it is not proven.
+      - No run edited the file a check runs, so Claude's new tests broke no check.
+    - **Cost and time, judged against the 39 unbriefed rows.**
+      - The 26 briefed rows cost the same ($37.08, plain $34.35 and $37.47) and took the same turns (1,015, plain 1,020 and 1,435).
+      - The pass's extra money came from unbriefed rows ($26.86, plain $23.01 and $21.41), so it was drift across the whole run.
+      - Time on briefed rows rose 25–36% (131 min, plain 96 and 105), against 17% on the unbriefed rows.
+      - On the 17 gate rows, cost rose 14–17%, but the 4 unbriefed gate rows rose more.
+    - **Length.** No link to losing: the rows that did worse had 218–491 characters added, the rows that held had 221–562.
+    - **The suspected causes:**
+      - a. Added lines compete with the developer's words: partly confirmed. Claude clearly follows the test lines, and on orient-c2bda2d52c that came with a narrower fix. For the other losses, it can't be told apart from noise.
+      - b. Three times longer and less direct: length is ruled out (no link between length and losing). "Less direct" can't tell, since every brief has the same wrapper.
+      - c. Costly processes (scout, plan, subagents, reviewer): ruled out as the cause of the failures. Those lines were on 4 gate rows, and none got worse. Also ruled out as the cause of the extra cost, which was flat on briefed rows. Time rose somewhat.
+      - d. Wrong role or done-when: the role is ruled out. The done-when is the main suspect, because it asks for tests on 12 rows whose check is not a test, and all of the drop is there. It is untested.
+    - **How sure.**
+      - Sure that briefs did not help: no row gained cleanly.
+      - That the test-asking done-when, with the investigate lines that also ask for a new test, is the main cause: likely, not proven. This is one rewritten pass; plain disagrees with itself on 5 of these 17 rows; and the deficit is 2 clean losses plus about 1.5 rows below expectation on coin-flip rows.
+      - Part of the harm may come from this eval's own setup: most repos here block test commands, so a demand to show test output cannot be met.
+    - **What it means.**
+      - No single fault is proven, and proving one needs a paid pass without the test lines.
+      - Even then, the rest of the brief (role, hypotheses, plan) showed no visible gain.
+      - The lead's view: keep rewriting off (all policies `pass`, ADR-0010), as question 4 proposes.
+- Next in P1-7: rewritten pass 2 (`--arm rewritten --policy change=brief,diagnose=brief`), then `evals/compare.ts` over the four passes. Rewritten with routing comes after that comparison. Each pass needs the developer's yes. Everything else waits until P1-7 is done. After the 20 December analysis the lead recommends not running pass 2 (question 4).
 - P1-7 part A: `rules_ms` and `sent_chars` are in the decision log (`21536af`).
 
 ## Paused
@@ -96,7 +160,7 @@ Open:
 1. **The go for rewritten pass 2.** 65 rows, the same command as pass 1, cap $90, expected $64–70 and about 3.5 hours, in a new folder, started after the usage limit resets (this window has spent about $80–85 since 09:07). Claude Code is still 2.1.337, as in the other three passes. It is what lets compare.ts give a verdict; pass 1 leans worse (6 against 10 on the 21 gate rows). The alternatives: stop at one rewritten pass, or change the policy (for example change prompts as typed) before spending more. Blocks: the rest of P1-7.
 2. **The stray worktree in PR-Review-Tool-master** (see In progress). Remove it (`git worktree remove --force` on `.claude/worktrees/agent-aa5a0c00f5169e9a8`, then delete the branch `worktree-agent-aa5a0c00f5169e9a8`; this drops the subagent's 36 uncommitted edits, which are eval output), or leave it for the developer. Blocks nothing.
 3. **Fix the harness now or after P1-7.** Stopping rows from making worktrees in the main checkouts changes evals/replay.ts, so its harness_hash changes and `--summarize` and compare.ts would refuse to combine pass 2 with the three finished passes. The lead's recommendation: run pass 2 unchanged, check its snapshot, and have the eval agent fix it after P1-7 (1 row in about 360 so far). Blocks: pass 2.
-4. **The new direction (proposed by the lead, 17 December).** Stop rewriting (every policy stays `pass`) and close P1-7 without rewritten pass 2, which the lead no longer recommends (question 1). Wingman then does three things: asks one question up front when something only the developer knows is missing; sends easy task types to a cheaper model and effort; and manages context as Phase 2 planned. Each idea is screened on the 21 gate rows first (about $30 a pass), reusing the two plain passes. Blocks: everything after P1-7.
+4. **The new direction (proposed by the lead, 17 December).** Stop rewriting (every policy stays `pass`) and close P1-7 without rewritten pass 2, which the lead no longer recommends (question 1). Wingman then does three things: asks one question up front when something only the developer knows is missing; sends easy task types to a cheaper model and effort; and manages context as Phase 2 planned. Each idea is screened on the 21 gate rows first (about $30 a pass), reusing the two plain passes. The 20 December analysis (see In progress) supports this: briefs gained nothing on any row, and the part Claude acted on most, the test-asking done-when, is the main suspect for the losses. Blocks: everything after P1-7.
 
 Answered by the developer on 17 December 2026: rewritten pass 1 is approved at a $90 cap, started at once. Its first try was cut off when the session ended (see In progress). The rerun in full is approved ("Yes, rerun it"); done the same day, $63.94.
 
